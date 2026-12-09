@@ -66,15 +66,22 @@ export default function PdfOrganizer() {
     setBusy("PDF hazırlanıyor…"); setErr(""); setDone("");
     try {
       const { PDFDocument, degrees } = await import("pdf-lib");
-      const docs = new Map<number, any>();
       const out = await PDFDocument.create();
+      // Aynı kaynaktan gelen sayfalar TEK seferde kopyalanır: yazı tipleri/resimler paylaşılır, dosya şişmez
+      const copied = new Map<number, any[]>();
+      for (const src of Array.from(new Set(list.map((x) => x.src)))) {
+        const doc = await PDFDocument.load(await files.current[src].arrayBuffer());
+        const mine = list.filter((x) => x.src === src);
+        copied.set(src, await out.copyPages(doc, mine.map((x) => x.page)));
+      }
+      const cursor = new Map<number, number>();
       for (const it of list) {
-        if (!docs.has(it.src)) docs.set(it.src, await PDFDocument.load(await files.current[it.src].arrayBuffer()));
-        const [p] = await out.copyPages(docs.get(it.src), [it.page]);
+        const k = cursor.get(it.src) || 0; cursor.set(it.src, k + 1);
+        const p = copied.get(it.src)![k];
         if (it.rot) p.setRotation(degrees((p.getRotation().angle + it.rot) % 360));
         out.addPage(p);
       }
-      const bytes = await out.save();
+      const bytes = await out.save({ useObjectStreams: true });
       const name = `${baseName(files.current[list[0].src]?.name || "belge")}_${onlySelected ? "secili" : "duzenli"}.pdf`;
       const blob = new Blob([bytes as unknown as BlobPart], { type: "application/pdf" });
       downloadBlob(blob, name);

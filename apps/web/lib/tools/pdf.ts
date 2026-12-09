@@ -70,7 +70,7 @@ export const PDF_TOOLS: PdfTool[] = [
     run: async (files, _o, prog) => {
       const { PDFDocument } = await lib(); const out = await PDFDocument.create();
       for (let i = 0; i < files.length; i++) { prog(`${i + 1}/${files.length} ekleniyor…`); const d = await load(files[i]); (await out.copyPages(d, d.getPageIndices())).forEach((p) => out.addPage(p)); }
-      return [{ name: "birlesik.pdf", blob: blobOf(await out.save()), note: `${out.getPageCount()} sayfa` }];
+      return [{ name: "birlesik.pdf", blob: blobOf(await out.save({ useObjectStreams: true })), note: `${out.getPageCount()} sayfa` }];
     } },
   { slug: "pdf-bol", name: "PDF böl", desc: "Sayfa aralıklarına ya da tek tek sayfalara ayırır", accept: PDF, drop: "Bölünecek PDF’i seç", action: "Böl",
     options: [{ key: "mode", label: "Nasıl bölünsün?", type: "select", def: "ranges", choices: [["ranges", "Yazdığım aralıklara göre"], ["each", "Her sayfa ayrı dosya"], ["n", "Her N sayfada bir"]] },
@@ -126,13 +126,18 @@ export const PDF_TOOLS: PdfTool[] = [
       { key: "q", label: "Güçlü yöntemde kalite", type: "select", def: "mid", choices: [["high", "Yüksek"], ["mid", "Orta"], ["low", "Düşük (en küçük)"]] }],
     note: "Güçlü yöntemde yazı artık seçilemez ve aranamaz; taranmış belgeler için uygundur.",
     run: async (files, o, prog) => {
-      const f = files[0]; const { PDFDocument } = await lib(); let bytes: Uint8Array;
-      if (o.mode === "light") { const d = await load(f); bytes = await d.save({ useObjectStreams: true }); }
+      const f = files[0]; const { PDFDocument } = await lib();
+      const light = async () => (await load(f)).save({ useObjectStreams: true });
+      let bytes: Uint8Array;
+      if (o.mode === "light") bytes = await light();
       else { const [scale, q] = o.q === "high" ? [1.8, 0.75] : o.q === "low" ? [1.1, 0.5] : [1.4, 0.62]; const out = await PDFDocument.create();
         await eachPage(f, scale, async (c, i, n, w, h) => { prog(`Sayfa ${i}/${n}…`); const img = await out.embedJpg(new Uint8Array(await (await canvasBlob(c, "image/jpeg", q)).arrayBuffer())); out.addPage([w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h }); }, 1000);
-        bytes = await out.save({ useObjectStreams: true }); }
+        bytes = await out.save({ useObjectStreams: true });
+        // Yazı ağırlıklı PDF'lerde resme çevirmek dosyayı BÜYÜTÜR: o zaman hafif yöntemi dene
+        if (bytes.length >= f.size) { prog("Hafif yöntem deneniyor…"); const l = await light(); if (l.length < bytes.length) bytes = l; } }
+      if (bytes.length >= f.size * 0.98) throw new Error("Bu PDF zaten küçük; daha fazla küçültülemedi. (Yazı ağırlıklı PDF’ler pek küçülmez; taranmış belgelerde fark büyük olur.)");
       const pct = Math.round((1 - bytes.length / f.size) * 100);
-      return [{ name: `${baseName(f.name)}_kucuk.pdf`, blob: blobOf(bytes), note: pct > 0 ? `%${pct} küçüldü` : "Bu dosya daha fazla küçülmedi; diğer yöntemi dene" }];
+      return [{ name: `${baseName(f.name)}_kucuk.pdf`, blob: blobOf(bytes), note: `%${pct} küçüldü` }];
     } },
   { slug: "pdf-filigran", name: "Filigran ekle", desc: "Her sayfaya yarı saydam yazı basar (ör. TASLAK)", accept: PDF, drop: "PDF’i seç", action: "Filigran ekle",
     options: [{ key: "text", label: "Yazı", type: "text", def: "TASLAK" }, { key: "op", label: "Görünürlük", type: "select", def: "0.18", choices: [["0.1", "Çok soluk"], ["0.18", "Soluk"], ["0.3", "Belirgin"]] },
