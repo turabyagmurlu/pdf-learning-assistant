@@ -89,26 +89,6 @@ export const PDF_TOOLS: PdfTool[] = [
       }
       return out;
     } },
-  { slug: "pdf-sayfa-cikar", name: "Sayfa çıkar (seç)", desc: "Seçtiğin sayfalardan yeni bir PDF yapar", accept: PDF, drop: "PDF’i seç", action: "Seçili sayfaları al",
-    options: [RANGE("Alınacak sayfalar", "Yazdığın sırayla alınır")],
-    run: async (files, o) => { const d = await load(files[0]); const idx = parseRanges(o.pages, d.getPageCount()); if (!String(o.pages || "").trim()) throw new Error("Alınacak sayfaları yaz. Örnek: 2-5, 9");
-      return [{ name: `${baseName(files[0].name)}_secili.pdf`, blob: blobOf(await (await subset(d, idx)).save()), note: `${idx.length} sayfa` }]; } },
-  { slug: "pdf-sayfa-sil", name: "Sayfa sil", desc: "İstemediğin sayfaları PDF’ten kaldırır", accept: PDF, drop: "PDF’i seç", action: "Sayfaları sil",
-    options: [RANGE("Silinecek sayfalar", "Kalan sayfalar yeni dosyaya yazılır")],
-    run: async (files, o) => { const d = await load(files[0]); const n = d.getPageCount(); if (!String(o.pages || "").trim()) throw new Error("Silinecek sayfaları yaz. Örnek: 1, 4-6");
-      const del = new Set(parseRanges(o.pages, n)); const keep = Array.from({ length: n }, (_, i) => i).filter((i) => !del.has(i));
-      if (!keep.length) throw new Error("Tüm sayfalar silinemez.");
-      return [{ name: `${baseName(files[0].name)}_duzenli.pdf`, blob: blobOf(await (await subset(d, keep)).save()), note: `${keep.length} sayfa kaldı` }]; } },
-  { slug: "pdf-sirala", name: "Sayfaları yeniden sırala", desc: "Sayfaları istediğin sıraya dizer", accept: PDF, drop: "PDF’i seç", action: "Yeniden sırala",
-    options: [RANGE("Yeni sıra", "Örnek: 3, 1, 2, 4-10 · yazmadığın sayfalar çıkar, tekrar yazdığın çoğalır")],
-    run: async (files, o) => { const d = await load(files[0]); if (!String(o.pages || "").trim()) throw new Error("Yeni sırayı yaz. Örnek: 3, 1, 2, 4-10");
-      const idx = parseRanges(o.pages, d.getPageCount());
-      return [{ name: `${baseName(files[0].name)}_sirali.pdf`, blob: blobOf(await (await subset(d, idx)).save()), note: `${idx.length} sayfa` }]; } },
-  { slug: "pdf-dondur", name: "Sayfaları döndür", desc: "Yan ya da ters duran sayfaları düzeltir", accept: PDF, drop: "PDF’i seç", action: "Döndür",
-    options: [{ key: "angle", label: "Açı", type: "select", def: "90", choices: [["90", "90° sağa"], ["270", "90° sola"], ["180", "180° (ters çevir)"]] }, RANGE("Hangi sayfalar?", "Boş bırakırsan tümü")],
-    run: async (files, o) => { const { degrees } = await lib(); const d = await load(files[0]); const set = new Set(parseRanges(o.pages, d.getPageCount()));
-      d.getPages().forEach((p, i) => { if (set.has(i)) p.setRotation(degrees((p.getRotation().angle + parseInt(o.angle, 10)) % 360)); });
-      return [{ name: `${baseName(files[0].name)}_donuk.pdf`, blob: blobOf(await d.save()) }]; } },
   { slug: "resimden-pdf", name: "Resimlerden PDF", desc: "Fotoğraf ve taramaları tek PDF’te birleştirir", accept: IMG, multiple: true, drop: "Resimleri seç (sıra oklarla değişir)", action: "PDF yap",
     options: [{ key: "size", label: "Sayfa boyutu", type: "select", def: "a4", choices: [["a4", "A4 (kenar boşluklu)"], ["fit", "Resmin kendi boyutu"]] }],
     run: async (files, o, prog) => {

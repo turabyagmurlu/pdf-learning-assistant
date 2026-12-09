@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Eraser } from "lucide-react";
 import { type OptDef, type Opts, type Result, defaults, canvasBlob } from "@/lib/tools/util";
 import { FileDrop, OptionFields, RunButton, ResultList, ErrorNote } from "./shell";
+import { takePending } from "@/lib/tools/handoff";
 
 export type FileToolSpec = {
   accept: string; multiple?: boolean; minFiles?: number; drop: string; action: string;
@@ -45,6 +46,8 @@ export default function FileToolView({ spec }: { spec: FileToolSpec }) {
   const [results, setResults] = useState<Result[]>([]);
   const sig = useRef<() => Promise<Blob | null>>(async () => null);
   const need = spec.minFiles || 1;
+  // Bırakma kutusundan gelen dosyalar
+  useEffect(() => { const p = takePending(); if (p.length) setFiles(spec.multiple ? p : [p[0]]); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
   async function run() {
     setBusy(true); setErr(""); setResults([]); setProgress("");
     try { setResults(await spec.run(files, opts, setProgress, spec.signature ? await sig.current() : null)); }
