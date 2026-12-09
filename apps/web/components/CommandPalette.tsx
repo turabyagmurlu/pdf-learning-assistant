@@ -6,7 +6,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Search, Notebook, Library, Moon, Keyboard, CornerDownLeft, TextSearch, Plus, Sun, PenLine } from "lucide-react";
+import { Search, Notebook, Library, Moon, Keyboard, CornerDownLeft, TextSearch, Plus, Sun, PenLine, Wrench } from "lucide-react";
 import { api } from "@/lib/api";
 import SourceIcon from "@/components/SourceIcon";
 import { CoverBadge } from "@/components/CoverPicker";
@@ -90,6 +90,7 @@ export default function CommandPalette() {
       { id: "a1", group: "Git", label: "Defterler", icon: <Notebook size={16} />, run: () => go("/notebooks") },
       { id: "a2", group: "Git", label: "Kütüphane", icon: <Library size={16} />, run: () => go("/library") },
       { id: "a3", group: "Git", label: "Ara (tüm kaynakların içinde ara)", icon: <Search size={16} />, run: () => go("/search") },
+      { id: "a7", group: "Git", label: "Araçlar (PDF birleştir, böl, sıkıştır, QR…)", icon: <Wrench size={16} />, run: () => go("/tools") },
       { id: "a0", group: "Eylemler", label: "Yeni defter", icon: <Plus size={16} />, run: () => { go("/notebooks?new=1"); window.dispatchEvent(new Event("typdf:new-notebook")); } },
       { id: "a4", group: "Eylemler", label: dark ? "Açık temaya geç" : "Koyu temaya geç", icon: <Moon size={16} />, run: () => { setOpen(false); setTheme(dark ? "light" : "dark"); } },
       { id: "a5", group: "Eylemler", label: "Klavye kısayolları", icon: <Keyboard size={16} />, run: () => {

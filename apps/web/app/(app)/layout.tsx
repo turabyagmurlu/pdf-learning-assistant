@@ -2,7 +2,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Library, LogOut, Search, Notebook, Sun, Moon, MonitorSmartphone, MoreHorizontal, Keyboard, Trash2 } from "lucide-react";
+import { Library, Wrench, LogOut, Search, Notebook, Sun, Moon, MonitorSmartphone, MoreHorizontal, Keyboard, Trash2 } from "lucide-react";
 import { api, clearToken, refreshSessionIfNeeded } from "@/lib/api";
 import { BrandMarkSvg } from "@/components/BrandMark";
 import ThemeToggle, { useTheme, THEME_LABEL, ThemeMode } from "@/components/ThemeToggle";
@@ -21,6 +21,7 @@ const NAV = [
   { href: "/notebooks", label: "Defterler", Icon: Notebook, title: "Defterler" },
   { href: "/library", label: "Kütüphane", Icon: Library, title: "Kütüphane" },
   { href: "/search", label: "Ara", Icon: Search, title: "Ara" },
+  { href: "/tools", label: "Araçlar", Icon: Wrench, title: "Araçlar" },
 ];
 const cx = (...a: any[]) => a.filter(Boolean).join(" ");
 
@@ -312,7 +313,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
         {/* Mobil: alt sekme cubugu (4 oge). `bottom-nav`: klavye acikken globals.css gizler. */}
         {!bare && (
-          <nav aria-label="Ana menü" className="bottom-nav fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t bg-surface/95 backdrop-blur md:hidden"
+          <nav aria-label="Ana menü" className="bottom-nav fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t bg-surface/95 backdrop-blur md:hidden"
                style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
             {NAV.map(({ href, label, Icon }) => (
               <Link key={href} href={href} aria-current={active(href) ? "page" : undefined}

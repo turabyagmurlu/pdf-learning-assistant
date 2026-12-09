@@ -15,7 +15,9 @@
     "react-dom": "18.3.1",
     "react-pdf": "9.1.1",
     "framer-motion": "11.3.8",
-    "lucide-react": "0.414.0"
+    "lucide-react": "0.414.0",
+    "pdf-lib": "1.17.1",
+    "qrcode": "1.5.4"
   },
   "devDependencies": {
     "typescript": "5.5.3",
