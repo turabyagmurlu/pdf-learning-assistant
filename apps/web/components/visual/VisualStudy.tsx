@@ -14,20 +14,11 @@
  */
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronLeft, ChevronRight, Plus, RotateCcw } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, FileDown, Plus, RotateCcw } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { toast } from "@/components/Toast";
+import type { El, Visual } from "@/lib/visualPdf";
 
-type El = {
-  id: string; title: string; detail: string; page: number | null;
-  tag?: string; link?: string; a?: string; b?: string; items?: El[];
-};
-type Kind = "flow" | "hub" | "tree" | "compare" | "none";
-type Visual = {
-  type: Kind; title?: string; summary?: string; reason?: string;
-  center?: El; nodes?: El[]; sides?: string[]; cyclic?: boolean;
-  quiz?: { q: string; answer: string }[];
-};
 type Section = { idx: number; title: string; done: boolean };
 type Listing = { ready: boolean; title: string; sections: Section[]; visuals: Record<string, Visual>; cost: number };
 
@@ -51,6 +42,7 @@ export default function VisualStudy({ open, docId, title, onClose, onGoPage, onA
   const [busy, setBusy] = useState<number | null>(null);
   const [genErr, setGenErr] = useState("");
   const [mounted, setMounted] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   useEffect(() => setMounted(true), []);
 
   const load = useCallback(async () => {
@@ -99,7 +91,28 @@ export default function VisualStudy({ open, docId, title, onClose, onGoPage, onA
     }
   }
 
+  /** Hazır şemaları PDF olarak indir: yalnız açık bölüm ya da hazır bölümlerin hepsi (cihazda üretilir, ⚡ harcamaz) */
+  async function exportPdf(all: boolean) {
+    if (!data || pdfBusy) return;
+    const list = data.sections
+      .filter((s) => (all || s.idx === cur) && data.visuals[String(s.idx)] && data.visuals[String(s.idx)].type !== "none")
+      .map((s) => ({ no: s.idx + 1, title: s.title, visual: data.visuals[String(s.idx)] }));
+    if (!list.length) return;
+    setPdfBusy(true);
+    try {
+      const [{ visualsToPdf, pdfFileName }, { downloadBlob }] = await Promise.all([import("@/lib/visualPdf"), import("@/lib/tools/util")]);
+      const blob = await visualsToPdf(title, list);
+      downloadBlob(blob, pdfFileName(title, all ? undefined : cur + 1));
+      toast(all ? `${list.length} bölüm tek PDF olarak indirildi` : "PDF indirildi");
+    } catch (e) {
+      toast.error(errorMessage(e, "PDF oluşturulamadı. Bir daha dene."));
+    } finally {
+      setPdfBusy(false);
+    }
+  }
+
   if (!open || !mounted) return null;
+  const readyN = data ? data.sections.filter((s) => data.visuals[String(s.idx)] && data.visuals[String(s.idx)].type !== "none").length : 0;
   const sec = data?.sections[cur];
   const visual = data?.visuals[String(cur)];
 
@@ -194,6 +207,7 @@ export default function VisualStudy({ open, docId, title, onClose, onGoPage, onA
         {data && data.ready && sec && visual && visual.type !== "none" && (
           <Scene key={`${docId}:${cur}:${visual.title || ""}`} visual={visual} sectionNo={cur + 1} sectionTitle={sec.title}
                  onGoPage={onGoPage} onAddNote={onAddNote}
+                 onPdf={() => void exportPdf(false)} pdfBusy={pdfBusy}
                  footer={
                    <p className="mt-8 text-center text-xs text-text-secondary">
                      Şema bölümü iyi anlatmıyorsa{" "}
@@ -201,6 +215,14 @@ export default function VisualStudy({ open, docId, title, onClose, onGoPage, onA
                              className="min-h-[32px] font-medium text-accent-purple underline underline-offset-2 disabled:opacity-60">
                        {busy === cur ? "hazırlanıyor…" : "yeniden hazırla ⚡1"}
                      </button>
+                     {readyN >= 2 && (
+                       <span className="mt-1 block">
+                         <button type="button" disabled={pdfBusy} onClick={() => void exportPdf(true)}
+                                 className="min-h-[32px] font-medium text-accent-purple underline underline-offset-2 disabled:opacity-60">
+                           {pdfBusy ? "PDF hazırlanıyor…" : `Hazır ${readyN} bölümü tek PDF olarak indir`}
+                         </button>
+                       </span>
+                     )}
                      {genErr && <span role="alert" className="mt-2 block text-danger">{genErr}</span>}
                    </p>
                  } />
@@ -215,8 +237,11 @@ export default function VisualStudy({ open, docId, title, onClose, onGoPage, onA
 
 type Mode = "free" | "steps" | "quiz";
 
-function Scene({ visual, sectionNo, sectionTitle, onGoPage, onAddNote, footer }: {
+function Scene({ visual, sectionNo, sectionTitle, onGoPage, onAddNote, onPdf, pdfBusy, footer }: {
   visual: Visual; sectionNo: number; sectionTitle: string;
+  /** Bu bölümü PDF olarak indir */
+  onPdf?: () => void;
+  pdfBusy?: boolean;
   onGoPage?: (page: number) => void;
   onAddNote?: (n: { page: number | null; title: string; detail: string }) => Promise<boolean>;
   footer?: ReactNode;
@@ -326,6 +351,12 @@ function Scene({ visual, sectionNo, sectionTitle, onGoPage, onAddNote, footer }:
             {quiz.length >= 2 && (
               <button type="button" onClick={() => start("quiz")}
                       className="btn-vellum min-h-[44px] rounded-full px-4 text-sm font-medium">Kendini dene</button>
+            )}
+            {onPdf && (
+              <button type="button" disabled={pdfBusy} onClick={onPdf}
+                      className="btn-vellum flex min-h-[44px] items-center gap-1.5 rounded-full px-4 text-sm font-medium disabled:opacity-60">
+                <FileDown size={16} aria-hidden /> {pdfBusy ? "Hazırlanıyor…" : "PDF indir"}
+              </button>
             )}
           </>
         ) : mode === "steps" ? (
