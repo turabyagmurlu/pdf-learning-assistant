@@ -204,28 +204,70 @@ def _locate(titles: list[str], chunks: list[dict]) -> list[int | None]:
     return pos
 
 
-def _section_text(idx: int, titles: list[str], d: dict, chunks: list[dict]) -> tuple[str, bool, set[int]]:
-    """(modele gidecek metin, bölüm metni bulundu mu, geçerli sayfalar)."""
-    pages_all = {int(c["page_number"]) for c in chunks if c.get("page_number")}
+def _section_rows(idx: int, titles: list[str], d: dict, chunks: list[dict]) -> tuple[list[dict], bool]:
+    """(bölümün metin parçaları, bölüm metni ayrı bulundu mu). Bulunamazsa tüm parçalar + False."""
     outline = _outline(d)
     if len(outline) < 2:
         secs = build_sections(chunks)
         if len(secs) >= 2 and idx < len(secs):
-            s = secs[idx]
-            pg = set(range(int(s["page_start"] or 1), int(s["page_end"] or s["page_start"] or 1) + 1))
-            return _sample(s["text"], SECTION_CHARS), True, (pg or pages_all)
-        return _sample(_tagged(chunks), WHOLE_CHARS), False, pages_all
+            a = int(secs[idx]["page_start"] or 1)
+            b = int(secs[idx]["page_end"] or a)
+            rows = [c for c in chunks if c.get("page_number") and a <= int(c["page_number"]) <= b]
+            if rows:
+                return rows, True
+        return chunks, False
     pos = _locate(titles, chunks)
-    start = pos[idx]
+    start = pos[idx] if idx < len(pos) else None
     if start is None:
-        return _sample(_tagged(chunks), WHOLE_CHARS), False, pages_all
+        return chunks, False
     end = next((p for p in pos[idx + 1:] if p is not None and p > start), None)
     rows = chunks[start:(end + 1 if end is not None else len(chunks))]   # sonraki başlığın parçası da dahil (sınır aynı parçada olabilir)
-    text = _tagged(rows)
-    if len(text) < 600:   # çok kısa: bağlam yetersiz → tüm kaynaktan örnek
-        return _sample(_tagged(chunks), WHOLE_CHARS), False, pages_all
-    pg = {int(c["page_number"]) for c in rows if c.get("page_number")}
-    return _sample(text, SECTION_CHARS), True, (pg or pages_all)
+    if len(_tagged(rows)) < 600:   # çok kısa: bağlam yetersiz → tüm kaynaktan örnek
+        return chunks, False
+    return rows, True
+
+
+def _section_text(rows: list[dict], located: bool, chunks: list[dict]) -> tuple[str, set[int]]:
+    """(modele gidecek metin, geçerli sayfalar)."""
+    pages = {int(c["page_number"]) for c in rows if c.get("page_number")}
+    if not pages:
+        pages = {int(c["page_number"]) for c in chunks if c.get("page_number")}
+    return _sample(_tagged(rows), SECTION_CHARS if located else WHOLE_CHARS), pages
+
+
+def _elements(v: dict) -> list[dict]:
+    nodes = v.get("nodes") if isinstance(v.get("nodes"), list) else []
+    out = ([v["center"]] if isinstance(v.get("center"), dict) else []) + [n for n in nodes if isinstance(n, dict)]
+    for n in nodes:
+        if isinstance(n, dict):
+            out += [it for it in (n.get("items") or []) if isinstance(it, dict)]
+    return out
+
+
+def _fill_pages(v: dict, rows: list[dict], located: bool) -> dict:
+    """Model sayfa vermediyse: ögenin başlığı bölüm metninde nerede geçiyorsa o sayfa; geçmiyorsa bölümün ilk sayfası.
+    Yalnız bölüm metni ayrı bulunduysa çalışır (tüm kaynakta arama yanlış sayfaya götürebilir)."""
+    if not located or not isinstance(v, dict) or v.get("type") in (None, "none"):
+        return v
+    normed = [(_norm(c["content"]), int(c["page_number"])) for c in rows if c.get("page_number")]
+    if not normed:
+        return v
+    first = normed[0][1]
+    for e in _elements(v):
+        if e.get("page"):
+            continue
+        k = _norm(e.get("title") or "")
+        words = k.split()
+        keys = [k] + ([" ".join(words[:2])] if len(words) > 2 else [])
+        hit = None
+        for key in keys:
+            if len(key) < 4:
+                continue
+            hit = next((pg for txt, pg in normed if key in txt), None)
+            if hit:
+                break
+        e["page"] = hit or first
+    return v
 
 
 def _page(v, pages: set[int]) -> int | None:
@@ -367,6 +409,12 @@ async def list_visuals(doc_id: str, conn=Depends(db), user=Depends(current_user)
     chunks = await _chunks(conn, doc_id)
     titles = _section_titles(d, chunks)
     done = await _cached(conn, doc_id, _doc_hash(d, chunks, titles)) if chunks else {}
+    for key, v in done.items():   # eski kayıtlarda eksik sayfa varsa metinden tamamla (model çağrısı yok)
+        try:
+            rows, located = _section_rows(int(key), titles, d, chunks)
+            _fill_pages(v, rows, located)
+        except Exception:  # noqa
+            pass
     return {
         "ready": bool(chunks),
         "title": d["title"],
@@ -390,13 +438,15 @@ async def make_section_visual(doc_id: str, idx: int, force: bool = False, conn=D
     h = _doc_hash(d, chunks, titles)
     done = await _cached(conn, doc_id, h)
     key = str(idx)
+    rows, located = _section_rows(idx, titles, d, chunks)
     if key in done and not force:
-        return {"idx": idx, "visual": done[key], "cached": True}
-    text, located, pages = _section_text(idx, titles, d, chunks)
+        return {"idx": idx, "visual": _fill_pages(done[key], rows, located), "cached": True}
+    text, pages = _section_text(rows, located, chunks)
     try:
         visual = await asyncio.to_thread(make_visual, d["title"] or "Kaynak", titles[idx], text, located, pages)
     except json.JSONDecodeError:
         raise AppError(BAD_OUTPUT)
+    visual = _fill_pages(visual, rows, located)
     # üretim sürerken başka bölüm eklenmiş olabilir: en güncel kaydı yeniden oku
     done = await _cached(conn, doc_id, h)
     done[key] = visual

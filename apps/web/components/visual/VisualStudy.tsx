@@ -412,7 +412,7 @@ function Scene({ visual, sectionNo, sectionTitle, onGoPage, onAddNote, footer }:
                 ) : (
                   <button type="button" disabled={saving} onClick={() => void addNote(shown)}
                           className="flex min-h-[44px] items-center gap-1.5 rounded-full px-3 text-sm font-medium text-accent-purple hover:bg-accent-soft disabled:opacity-60">
-                    <Plus size={16} aria-hidden /> Notlarıma ekle
+                    <Plus size={16} aria-hidden /> {saving ? "Ekleniyor…" : "Notlarıma ekle"}
                   </button>
                 ))}
               </div>
