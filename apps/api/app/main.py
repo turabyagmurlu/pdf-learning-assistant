@@ -613,3 +613,4 @@ app.include_router(exports.router)
 app.include_router(doc_drafts.router)      # TY PDF 2.0: belge taslagi
 from app.api import lecture as _lecture; app.include_router(_lecture.router)  # noqa: E402,E702 - sesli ozet (S2)
 from app.api import study_notes as _study_notes; app.include_router(_study_notes.router)  # noqa: E402,E702 - 3.0 Calisma notu (N)
+from app.api import visuals as _visuals; app.include_router(_visuals.router)  # noqa: E402,E702 - gorsel anlatim (bolum semasi)

@@ -17,7 +17,7 @@ import { requestVoicePicker } from "@/lib/audio";
 import {
   ChevronLeft, ChevronRight, Minus, Plus, Highlighter,
   FileText, AlignLeft, Maximize2, Minimize2, PanelRight,
-  MoreHorizontal, Check, ListTree, Volume2, Keyboard, Headphones,
+  MoreHorizontal, Check, ListTree, Volume2, Keyboard, Headphones, Shapes,
 } from "lucide-react";
 
 export type Theme = "light" | "sepia" | "dark";
@@ -267,6 +267,8 @@ export function ReaderMoreMenu(p: ToolbarProps & { variant: "wide" | "narrow" })
                  checked: p.focus, onSelect: () => p.setFocus(!p.focus) });
   }
   items.push(
+    { key: "visual", label: "Görsel anlatım (bölüm şeması)", icon: <Shapes size={17} />,
+      onSelect: () => window.dispatchEvent(new CustomEvent("typdf:open-panel", { detail: { panel: "gorsel" } })) },
     { key: "listen", label: "Sesli özet (podcast) dinle", icon: <Headphones size={17} />,
       onSelect: () => window.dispatchEvent(new CustomEvent("typdf:open-panel", { detail: { panel: "dinle" } })) },
     { key: "voice", label: "Ses seçimi", icon: <Volume2 size={17} />, onSelect: openVoicePicker },

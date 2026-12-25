@@ -22,7 +22,7 @@ import { ChatPanel } from "@/components/chat/ChatPanel";
 import Modal from "@/components/Modal";
 import { toast as notify } from "@/components/Toast";
 import { useRouter } from "next/navigation";
-import { X, Sparkles, BookOpen, Pin, PinOff, PenLine, Headphones } from "lucide-react";
+import { X, Sparkles, BookOpen, Pin, PinOff, PenLine, Headphones, Shapes } from "lucide-react";
 
 /** El yazisi: bu kadar sure yeni darbe gelmezse darbeler tek not olarak kaydedilir */
 const INK_IDLE_MS = 1200;
@@ -40,6 +40,8 @@ import { usePageText } from "@/hooks/usePageText";
 const PdfReader = dynamic(() => import("@/components/reader/PdfReader"), { ssr: false });
 const VideoReader = dynamic(() => import("@/components/reader/VideoReader"), { ssr: false });
 const TextReader = dynamic(() => import("@/components/reader/TextReader"), { ssr: false });
+// Görsel anlatım: her bölüm için tek sade şema (tam ekran; yalnız açılınca yüklenir)
+const VisualStudy = dynamic(() => import("@/components/visual/VisualStudy"), { ssr: false });
 // Özet sekmesi (Ajan T6): StudyNote'un belge üst kısmı (kısa özet + hedefler/süre/zorluk + "Bölüm bölüm özet çıkar ⚡");
 // "Biriktirdiklerin" editörü burada yok (variant="summary").
 const StudyNote = dynamic<StudyNoteProps>(() => import("@/components/studynote/StudyNote"), { ssr: false });
@@ -125,6 +127,8 @@ export default function DocumentPage({ params }: { params: { id: string } }) {
   const [leftOpen, setLeftOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>("summary");
+  // Görsel anlatım (tam ekran şema) açık mı
+  const [visualOpen, setVisualOpen] = useState(false);
   // kayitli sekme yoksa ilk acilista: not varsa Notlarım, yoksa Özet (notlar yuklenince karar verilir)
   const tabChosen = useRef(false);
   // Yeni not geri bildirimi: Panel dugmesinde / Notlarım sekmesinde "+N", yeni vurguda .ink-bloom
@@ -562,6 +566,7 @@ export default function DocumentPage({ params }: { params: { id: string } }) {
                                               dinle: "listen", listen: "listen", sesli: "listen", podcast: "listen" };
     const onOpen = (e: Event) => {
       const d = (e as CustomEvent).detail || {};
+      if (/^(gorsel|görsel|visual|sema|şema)$/.test(String(d.panel || ""))) { setVisualOpen(true); return; }
       const key = PANEL[String(d.panel || "")] || "notes";
       chooseTabRef.current(key);
       openRightRef.current(true);
@@ -581,6 +586,8 @@ export default function DocumentPage({ params }: { params: { id: string } }) {
     window.addEventListener("typdf:ask", onAskEvt);
     return () => { window.removeEventListener("typdf:open-panel", onOpen); window.removeEventListener("typdf:ask", onAskEvt); };
   }, [id]);
+  // Telefonda panel alttan tabaka (Modal) olarak açık kalırsa şemanın üstünde durur: şema açılınca kapat
+  useEffect(() => { if (visualOpen && !isMd) setRightOpen(false); }, [visualOpen, isMd]);
   // Notlarım sekmesi gorunur olunca "+N" sifirlanir (yeni notlar goruldu)
   const notesVisible = rightTab === "notes" && (isLg ? showRight : rightOpen);
   useEffect(() => { if (notesVisible) setFresh(0); }, [notesVisible]);
@@ -849,6 +856,18 @@ export default function DocumentPage({ params }: { params: { id: string } }) {
         </div>
       ) : rightTab === "summary" ? (
         <div className="h-full min-h-0 overflow-y-auto">
+          {doc.status === "ready" && (
+            <div className="px-3 pt-3">
+              <button type="button" onClick={() => setVisualOpen(true)}
+                      className="flex min-h-[56px] w-full items-center gap-3 rounded-2xl border bg-accent-soft px-3.5 py-2.5 text-left hover:brightness-[.98]">
+                <span aria-hidden className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent-purple text-on-accent"><Shapes size={18} /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-semibold text-accent-purple">Görsel anlatım</span>
+                  <span className="block text-[13px] leading-snug text-text-secondary">Her bölümü tek bir sade şemada gör, dokun, kendini dene</span>
+                </span>
+              </button>
+            </div>
+          )}
           <StudyNote scope={{ kind: "document", id }} compact variant="summary"
                      onOpenPage={(docId: string, pg?: number | null) => {
                        if (docId === id) { if (pg) setPage(Math.max(1, Math.min(numPages || pg, pg))); closeAfterJump(); }
@@ -1058,6 +1077,16 @@ export default function DocumentPage({ params }: { params: { id: string } }) {
             <div className="flex min-h-0 flex-1 flex-col">{rightBody}</div>
           </div>
         </Modal>
+      )}
+
+      {visualOpen && (
+        <VisualStudy open docId={id} title={doc.title || "Kaynak"} onClose={() => setVisualOpen(false)}
+                     onGoPage={(pg: number) => { setVisualOpen(false); setPage(Math.max(1, Math.min(numPages || pg, pg))); closeAfterJump(); }}
+                     onAddNote={async (n: { page: number | null; title: string; detail: string }) => {
+                       const created = await add({ page_number: n.page || page || 1, selected_text: n.title, note_content: n.detail,
+                                                   highlight_color: HIGHLIGHT_COLORS[4].value, anchor: { type: "highlight", rects: [] } });
+                       return !!created;
+                     }} />
       )}
 
       {editing && (
