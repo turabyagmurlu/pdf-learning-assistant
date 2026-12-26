@@ -23,7 +23,8 @@ from fastapi import APIRouter, Depends
 from app.ai.factory import get_llm
 from app.core.errors import AppError, NotFound
 from app.deps import db, current_user
-from app.services.analysis_service import _structured, build_sections
+from app.config import settings
+from app.services.analysis_service import build_sections
 
 router = APIRouter(tags=["visuals"])
 
@@ -78,13 +79,15 @@ _SYSTEM = (
     "İYİ ŞEMA ÖLÇÜTÜ: Şemaya bakan kişi kutulara dokunmadan da bölümün ana fikrini OKUYABİLMELİ. "
     "Boş kutular, tek kelimelik başlıklar ve 'sonra → sonra → sonra' okları şema değildir.\n\n"
     "1) TÜRÜ SEÇ (bölüm BAŞLIĞINDAKİ konuyu en iyi anlatan yapı):\n"
-    "- cycle: süreç başa dönüyorsa (döngü). nodes = sırayla adımlar (3-6).\n"
+    "- cycle: süreç başa dönüyorsa ya da son adımın sonucu ilk adımı besliyorsa (ör. kalan kâr yeniden kaynağa eklenir). "
+    "nodes = sırayla adımlar (3-6).\n"
     "- flow: başa dönmeyen süreç, aşamalar, neden-sonuç zinciri. nodes = sırayla adımlar (3-6).\n"
     "- timeline: tarihler ya da dönemler sırayla anlatılıyorsa. nodes = olaylar (3-7); her birinde when = tarih/dönem "
     "('1494', '1926-1960', 'Cumhuriyet öncesi').\n"
     "- hub: bir merkez kavram/aktör ve onunla İLİŞKİLİ ögeler. center = merkez; nodes = ögeler (3-6); "
     "her node'da link = merkezle ilişkisi (1-3 kelime: 'arz eder', 'vergi öder', 'denetler').\n"
-    "- tree: sınıflandırma, türler, bir bütünün parçaları. center = kök; nodes = gruplar (2-4); her grubun items = alt maddeleri (1-4).\n"
+    "- tree: sınıflandırma, türler, bir bütünün parçaları. center = kök; nodes = gruplar (2-4); her grubun items = alt maddeleri (2-4). "
+    "Alt madde grubun short'unu TEKRAR etmesin; grupların söyleyecek alt maddesi yoksa tree yerine hub ya da grid seç.\n"
     "- compare: İKİ şey karşılaştırılıyorsa. sides = [birinci, ikinci]; nodes = ölçütler (3-6); "
     "her node'da title = ölçüt, a = birincinin durumu, b = ikincinin durumu (her biri en çok 8 kelime).\n"
     "- grid: sırası ve hiyerarşisi olmayan eşdüzey bir küme (ilkeler, kavramlar, özellikler, kurallar). nodes = ögeler (4-12). "
@@ -95,15 +98,17 @@ _SYSTEM = (
     "Zorla şema UYDURMA.\n\n"
     "2) HER ÖGEYİ DOLDUR:\n"
     "- title: somut, bilgi taşıyan ad (2-5 kelime). KÖTÜ: 'Kullan', 'Dağıt', 'Aşama 2', 'Giriş'. "
-    "İYİ: 'Kaynağı varlığa çevir', 'Kârı ortaklara dağıt', 'Dönemsellik kavramı'.\n"
+    "İYİ: 'Kaynağı varlığa çevir', 'Kârı ortaklara dağıt', 'Dönemsellik kavramı'. Kaynaktaki tek kelimelik kutu etiketini "
+    "aynen KOPYALAMA; neyin yapıldığını söyleyen adı yaz.\n"
     "- short: kutunun İÇİNDE görünen tek satır (4-10 kelime): ögenin özü, varsa sayı ya da örnek. "
     "Ör. 'Borç + sermaye = toplam kaynak', 'Bina, makine, malzeme alınır'.\n"
     "- detail: metne dayanan 1-2 sade cümle; dokununca açılır. 'Sen' diliyle, jargon yok.\n"
     "- icon: aşağıdaki listeden ögeye EN UYGUN olanı (listede olmayan ad yazma).\n"
     "- tag: YALNIZ gerçek bir rol/kategori varsa (ör. 'kilit aktör', 'temel işlev'). Sıra numarası, 'aşama', 'adım', "
     "'ilk adım', 'sonuç' gibi şeyler YAZMA.\n"
-    "- link (flow/cycle): bu adımdan bir SONRAKİNE geçişteki GERÇEK ilişki ('nakde çevirir', 'kârı doğurur'). "
-    "'sonra', 'ardından', 've', 'devam' gibi boş bağlaç yazma; söyleyecek şey yoksa link yazma.\n"
+    "- link (flow/cycle): bu adımdan bir SONRAKİNE geçerken NE olduğunu söyleyen 2-3 kelime ('parayı varlığa çevirir', "
+    "'satış nakit getirir', 'kârı doğurur'). 'sonra', 'ardından', 've' gibi boş bağlaç ya da 'kullanılır', 'eklenir', "
+    "'dağıtılır' gibi tek başına edilgen fiil YAZMA; söyleyecek şey yoksa link yazma.\n"
     "- page: bilginin geçtiği sayfa; metindeki [s.N] etiketinden al, uydurma (bilinmiyorsa 0).\n\n"
     "3) KURALLAR (kesin):\n"
     "- Yalnızca Türkçe. Yalnızca VERİLEN bölümün bilgisi; metinde olmayan öge, ilişki ya da örnek EKLEME.\n"
@@ -457,8 +462,12 @@ def _clean(raw: dict, pages: set[int]) -> dict:
                 continue
             if kind == "tree":
                 items = []
+                own = {_norm(e["title"]), _norm(e.get("short") or "")}
                 for it in ((r.get("items") if isinstance(r.get("items"), list) else []) or [])[:4]:
                     ie = _el(it, f"{e['id']}.{len(items)}", pages)
+                    # grubun başlığını/özetini tekrar eden alt madde bilgi taşımaz
+                    if ie and (_norm(ie["title"]) in own or _norm(ie.get("short") or "x") in own):
+                        ie = None
                     if ie:
                         for k in ("link", "when", "tag", "icon"):
                             ie.pop(k, None)
@@ -468,6 +477,8 @@ def _clean(raw: dict, pages: set[int]) -> dict:
                 e["op"] = OPS.get(str(r.get("op") or "").strip().lower(), "+")
             if kind not in ("flow", "cycle", "hub"):
                 e.pop("link", None)
+            elif kind != "hub" and len(_norm(e.get("link") or "").split()) < 2:
+                e.pop("link", None)      # akışta tek kelimelik geçiş ("kullanılır", "eklenir") bilgi taşımaz
             if kind != "timeline":
                 e.pop("when", None)
             nodes.append(e)
@@ -475,6 +486,10 @@ def _clean(raw: dict, pages: set[int]) -> dict:
             kind = out["type"] = "flow"      # tarih yoksa zaman çizgisi olmaz
             for n in nodes:
                 n.pop("when", None)
+        if kind == "tree" and sum(len(n.get("items") or []) for n in nodes) < 2:
+            kind = out["type"] = "hub"       # alt maddesi olmayan "ağaç" aslında merkez + dallardır
+            for n in nodes:
+                n.pop("items", None)
         need = {"tree": 2, "equation": 2, "grid": 3}.get(kind, 3)
         if len(nodes) < need:
             return none
@@ -543,7 +558,13 @@ def make_visual(doc_title: str, section: str, text: str, located: bool, pages: s
         {"role": "system", "content": _SYSTEM},
         {"role": "user", "content": f"Kaynak: {doc_title}\nBölüm: {section}{extra}\n\n{scope}\n\n{text}"},
     ]
-    raw = _structured(get_llm(), messages, VISUAL_SCHEMA, temperature=0.35)
+    # Yapıyı seçmek ve iyi etiket yazmak muhakeme ister: güçlü model önce denenir; kotası doluysa sağlayıcı
+    # kendiliğinden havuzdaki hafif modellere düşer.
+    llm = get_llm()
+    try:
+        raw = llm.structured(messages, VISUAL_SCHEMA, model=settings.active_llm_model_strong, temperature=0.35)
+    except TypeError:
+        raw = llm.structured(messages, VISUAL_SCHEMA, model=settings.active_llm_model_strong)
     raw = (raw or "").strip()
     if raw.startswith("```"):
         raw = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", raw).strip()
