@@ -67,7 +67,7 @@ function Chip({ el, tone, num, small }: { el: El; tone: Tone; num?: number; smal
   );
 }
 
-function Card({ el, st, tap, tone, num, lead, layout = "row", order = 0, noChip, plain }: {
+function Card({ el, st, tap, tone, num, lead, layout = "row", order = 0, noChip, plain, next }: {
   el: El; st: string; tap: (id: string) => void; tone: Tone;
   num?: number;
   /** başlığın üstünde renkli küçük satır (ilişki / tarih) */
@@ -78,6 +78,8 @@ function Card({ el, st, tap, tone, num, lead, layout = "row", order = 0, noChip,
   noChip?: boolean;
   /** grup başlığı: seçili değilken çerçevesiz */
   plain?: boolean;
+  /** döngü: bu adımdan sonrakine geçiş (kartın altında "→ …") */
+  next?: string;
 }) {
   const look = plain && (st === "idle" || st === "near" || st === "dim")
     ? `border-transparent bg-transparent${st === "dim" ? " opacity-30" : ""}`
@@ -98,6 +100,7 @@ function Card({ el, st, tap, tone, num, lead, layout = "row", order = 0, noChip,
             {el.tag}
           </span>
         )}
+        {next && <span className={`mt-1.5 block text-[12px] font-medium italic leading-tight ${tone.ink}`}>→ {next}</span>}
       </span>
     </button>
   );
@@ -146,12 +149,12 @@ function FlowFig({ nodes, stateOf, tap, cyclic }: FigApi & { nodes: El[]; cyclic
 function CycleFig({ nodes, label, ...api }: FigApi & { nodes: El[]; label?: string }) {
   const calm = useCalm();
   const n = nodes.length;
-  const R = 36;
+  const R = 37;
   return (
     <>
       {/* telefon: halka sığmaz → ray + "başa döner" */}
       <div className="sm:hidden"><FlowFig nodes={nodes} cyclic {...api} /></div>
-      <div className="relative mx-auto hidden aspect-square w-full max-w-[580px] sm:block">
+      <div className="relative mx-auto hidden aspect-square w-full max-w-[660px] sm:block">
         <svg viewBox="0 0 100 100" aria-hidden className="absolute inset-0 h-full w-full text-accent-purple">
           <circle cx="50" cy="50" r={R} fill="none" stroke="currentColor" strokeOpacity=".28" strokeWidth=".45" />
           {nodes.map((nd, i) => {
@@ -176,27 +179,13 @@ function CycleFig({ nodes, label, ...api }: FigApi & { nodes: El[]; label?: stri
             {label && <p className="mt-1.5 font-heading text-[14px] leading-snug text-text-secondary">{label}</p>}
           </div>
         </div>
-        {/* geçiş etiketleri: iki adımın ortasında, halkanın iç tarafında */}
-        {nodes.map((nd, i) => {
-          if (!nd.link) return null;
-          const rad = ((-90 + (i + 0.5) * (360 / n)) * Math.PI) / 180;
-          const x = 50 + (R - 13) * Math.cos(rad), y = 50 + (R - 13) * Math.sin(rad);
-          const nextSt = api.stateOf(nodes[(i + 1) % n].id);
-          return (
-            <p key={`l-${nd.id}`} aria-hidden style={{ left: `${x}%`, top: `${y}%` }}
-               className={`pointer-events-none absolute max-w-[21%] -translate-x-1/2 -translate-y-1/2 text-center text-[12px] italic leading-tight text-text-secondary transition-opacity duration-300 ${
-                 i === n - 1 ? "" : fade(nextSt)}`}>
-              {nd.link}
-            </p>
-          );
-        })}
         {nodes.map((nd, i) => {
           const rad = ((-90 + i * (360 / n)) * Math.PI) / 180;
           const x = 50 + R * Math.cos(rad), y = 50 + R * Math.sin(rad);
           return (
             <div key={nd.id} style={{ left: `${x}%`, top: `${y}%` }}
-                 className="absolute w-[30%] min-w-[132px] max-w-[178px] -translate-x-1/2 -translate-y-1/2">
-              <Card el={nd} st={api.stateOf(nd.id)} tap={api.tap} tone={toneOf(i)} num={i + 1} layout="center" order={i} />
+                 className="absolute w-[28%] min-w-[132px] max-w-[180px] -translate-x-1/2 -translate-y-1/2">
+              <Card el={nd} st={api.stateOf(nd.id)} tap={api.tap} tone={toneOf(i)} num={i + 1} layout="center" order={i} next={nd.link} />
             </div>
           );
         })}
@@ -239,7 +228,12 @@ type Edge = { id: string; d: string; head: string };
 
 function BranchFig({ nodes, center, tree, stateOf, tap, hot }: FigApi & { nodes: El[]; center: El; tree: boolean }) {
   const box = useRef<HTMLDivElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState<Edge[]>([]);
+  /** ağaç: yer varsa kök üstte, gruplar altında yan yana (yoksa kök solda / telefonda üstte) */
+  const [down, setDown] = useState(false);
+  const downRef = useRef(false);
+  downRef.current = down;
   const calm = useCalm();
   // hub'da 4+ öge varsa iki yana dağıt (merkez ortada); ağaçta gruplar hep sağda
   const split = !tree && nodes.length >= 4;
@@ -259,7 +253,13 @@ function BranchFig({ nodes, center, tree, stateOf, tap, hot }: FigApi & { nodes:
       const y2 = r.top + r.height / 2 - rb.top;
       const cy = c.top + c.height / 2 - rb.top;
       let d: string, head: string;
-      if (r.left >= c.right - 4) {
+      if (downRef.current && r.top >= c.bottom - 4) {
+        // gruplar kökün altında yan yana: kökün altından grubun üst ortasına
+        const x1 = c.left + c.width / 2 - rb.left, y1 = c.bottom - rb.top;
+        const x2 = r.left + r.width / 2 - rb.left, yt = r.top - rb.top - 3, my = (y1 + yt) / 2;
+        d = `M${f(x1)} ${f(y1)} C${f(x1)} ${f(my)} ${f(x2)} ${f(my)} ${f(x2)} ${f(yt)}`;
+        head = `M${f(x2 - 4)} ${f(yt - 6)} L${f(x2)} ${f(yt)} L${f(x2 + 4)} ${f(yt - 6)}`;
+      } else if (r.left >= c.right - 4) {
         // dal merkezin sağında
         const x1 = c.right - rb.left, x2 = r.left - rb.left - 3, mx = (x1 + x2) / 2;
         d = `M${f(x1)} ${f(cy)} C${f(mx)} ${f(cy)} ${f(mx)} ${f(y2)} ${f(x2)} ${f(y2)}`;
@@ -281,13 +281,19 @@ function BranchFig({ nodes, center, tree, stateOf, tap, hot }: FigApi & { nodes:
   }, []);
 
   useLayoutEffect(() => {
+    const fit = () => {
+      const w = wrap.current?.clientWidth || 0;
+      setDown(tree && nodes.length >= 2 && w >= (nodes.length <= 2 ? 520 : nodes.length === 3 ? 640 : 860));
+    };
+    fit();
     measure();
     const root = box.current;
     if (!root || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => measure());
+    const ro = new ResizeObserver(() => { fit(); measure(); });
     ro.observe(root);
+    if (wrap.current) ro.observe(wrap.current);
     return () => ro.disconnect();
-  }, [measure, nodes]);
+  }, [measure, nodes, tree, down]);
 
   const branch = (n: El, i: number) => {
     const st = stateOf(n.id);
@@ -325,8 +331,8 @@ function BranchFig({ nodes, center, tree, stateOf, tap, hot }: FigApi & { nodes:
       ? "max-w-[660px] sm:grid-cols-[minmax(132px,.62fr)_minmax(0,1.6fr)] sm:gap-x-14"
       : "max-w-[600px] sm:grid-cols-[minmax(132px,.8fr)_minmax(0,1.3fr)] sm:gap-x-14";
 
-  return (
-    <div ref={box} className={`relative mx-auto grid grid-cols-1 gap-y-4 sm:items-center sm:gap-y-0 ${cols}`}>
+  const lines = (
+    <>
       <svg aria-hidden className="pointer-events-none absolute inset-0 h-full w-full overflow-visible text-accent-purple">
         {edges.map((e) => {
           const st = stateOf(e.id);
@@ -344,6 +350,30 @@ function BranchFig({ nodes, center, tree, stateOf, tap, hot }: FigApi & { nodes:
           );
         })}
       </svg>
+    </>
+  );
+
+  if (down) {
+    return (
+      <div ref={wrap} className="w-full">
+        <div ref={box} className={`relative mx-auto flex flex-col items-center gap-y-11 ${
+          nodes.length <= 2 ? "max-w-[640px]" : nodes.length === 3 ? "max-w-[920px]" : "max-w-[1120px]"}`}>
+          {lines}
+          <div className="relative w-[240px] max-w-full">
+            <Card el={center} st={stateOf(center.id)} tap={tap} tone={PURPLE} layout="center" />
+          </div>
+          <div className="relative grid w-full items-start gap-3" style={{ gridTemplateColumns: `repeat(${nodes.length}, minmax(0, 1fr))` }}>
+            {nodes.map((n, i) => branch(n, i))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div ref={wrap} className="w-full">
+    <div ref={box} className={`relative mx-auto grid grid-cols-1 gap-y-4 sm:items-center sm:gap-y-0 ${cols}`}>
+      {lines}
       <div className={`relative ${left.length ? "sm:col-start-2 sm:row-start-1" : ""}`}>
         <Card el={center} st={stateOf(center.id)} tap={tap} tone={PURPLE} layout="center" />
       </div>
@@ -355,6 +385,7 @@ function BranchFig({ nodes, center, tree, stateOf, tap, hot }: FigApi & { nodes:
           {left.map((n, i) => branch(n, rightN + i))}
         </div>
       )}
+    </div>
     </div>
   );
 }
