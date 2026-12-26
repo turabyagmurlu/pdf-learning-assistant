@@ -1,16 +1,17 @@
-"""Görsel anlatım: bir kaynağın her bölümü için TEK, sade, dokunulabilir şema.
+"""Görsel anlatım: bir kaynağın her bölümü için TEK, dokunulabilir şema.
 
 - GET  /documents/{id}/visuals              : bölüm listesi (analizdeki içindekilerden) + daha önce hazırlanmış şemalar (kota 0)
 - POST /documents/{id}/visuals/{idx}?force= : idx'inci bölümün şemasını hazırla (⚡1); doc_extracts kind='visual' içinde saklanır
 
 Şema türleri (model seçer; bölüm şemaya uygun değilse dürüstçe "none"):
-  flow    : sıralı adımlar / neden-sonuç zinciri (cyclic: son adım başa döner)
-  hub     : merkez kavram + onunla ilişkili ögeler (ok etiketi: "arz eder", "belirler" ...)
-  tree    : kök kavram + gruplar + alt maddeler (sınıflandırma, türler, bileşenler)
-  compare : iki şeyin ölçüt ölçüt karşılaştırması
+  flow     : sıralı adımlar / neden-sonuç zinciri          cycle    : başa dönen döngü
+  hub      : merkez kavram + ilişkili ögeler               tree     : kök + gruplar + alt maddeler
+  compare  : iki şeyin ölçüt ölçüt karşılaştırması         timeline : tarih/dönem sırası
+  grid     : sırasız, eşdüzey kavram/ilke kümesi           equation : özdeşlik / formül (A = B + C)
 
-Her dokunulabilir öge: {id, title, detail (kaynaktan 1-2 cümle), page}. "Kendini dene" soruları ögenin
-başlığıyla eşlenir; eşleşmeyen soru atılır. Kullanım sayacını sağlayıcı kendisi tutar.
+Her öge: {id, title, short (kutuda görünen tek satır), detail (kaynaktan 1-2 cümle), page, icon ...}.
+Bölüm metni KARAKTER düzeyinde kesilir (başlıktan bir sonraki başlığa): komşu bölümlerin içeriği modele gitmez.
+Aynı şema başka bir bölümde zaten varsa yenisi kabul edilmez. Kullanım sayacını sağlayıcı kendisi tutar.
 """
 import asyncio
 import hashlib
@@ -26,7 +27,7 @@ from app.services.analysis_service import _structured, build_sections
 
 router = APIRouter(tags=["visuals"])
 
-VISUAL_VERSION = "v1"
+VISUAL_VERSION = "v2"
 DOC_MISSING = "Kaynak bulunamadı; silinmiş olabilir. Kütüphaneye dön."
 NOT_READY = "Bu kaynak henüz hazır değil; işlenmesi bitince görsel anlatım hazırlanabilir."
 NO_TEXT = "Bu kaynaktan metin çıkarılamadı; görsel anlatım hazırlanamıyor."
@@ -37,64 +38,92 @@ SECTION_CHARS = 14000     # bölüm metni bulunduysa modele giden üst sınır
 WHOLE_CHARS = 30000       # bölüm metni bulunamadıysa tüm kaynaktan örnek
 MAX_SECTIONS = 24
 
+KINDS = ("flow", "cycle", "hub", "tree", "compare", "timeline", "grid", "equation")
+OPS = {"=": "=", "+": "+", "-": "−", "−": "−", "–": "−", "x": "×", "×": "×", "*": "×", "/": "÷", "÷": "÷"}
+
+# İstemcideki simge sözlüğüyle (components/visual/icons) AYNI anahtarlar
+ICONS = (
+    "users user building bank globe coins money factory cart scale book idea target clock calendar up down shield "
+    "heart brain muscle pulse flask microscope leaf map flag law document calculator chart bars repeat exchange "
+    "handshake truck package wallet receipt briefcase education megaphone gear layers link lock key eye search "
+    "warning check cross energy fire water sun temperature health pill bone walk timer trophy store tool chip "
+    "database network chat star compass puzzle growth recycle percent dollar pay checklist pen scroll crown war "
+    "ship food child question history hourglass pin branch box table equal savings card home atom dna vote school "
+    "hospital rocket news language"
+).split()
+_ICON_SET = set(ICONS)
+
 VISUAL_SCHEMA = {
     "name": "visual",
     "schema": {
         "type": "object",
         "properties": {
-            "type": {"type": "string", "enum": ["flow", "hub", "tree", "compare", "none"]},
+            "type": {"type": "string", "enum": list(KINDS) + ["none"]},
             "title": {"type": "string"},
             "summary": {"type": "string"},
+            "takeaway": {"type": "string"},
             "reason": {"type": "string"},
-            "cyclic": {"type": "boolean"},
-            "center": {"type": "object", "properties": {
-                "title": {"type": "string"}, "detail": {"type": "string"}, "page": {"type": "integer"}}},
-            "nodes": {"type": "array", "items": {"type": "object", "properties": {
-                "title": {"type": "string"}, "tag": {"type": "string"}, "link": {"type": "string"},
-                "detail": {"type": "string"}, "page": {"type": "integer"},
-                "a": {"type": "string"}, "b": {"type": "string"},
-                "items": {"type": "array", "items": {"type": "object", "properties": {
-                    "title": {"type": "string"}, "detail": {"type": "string"}, "page": {"type": "integer"}}}},
-            }}},
+            "center": {"type": "object"},
             "sides": {"type": "array", "items": {"type": "string"}},
-            "quiz": {"type": "array", "items": {"type": "object", "properties": {
-                "q": {"type": "string"}, "answer": {"type": "string"}}}},
+            "nodes": {"type": "array", "items": {"type": "object"}},
+            "quiz": {"type": "array", "items": {"type": "object"}},
         },
         "required": ["type", "title", "summary"],
     },
 }
 
 _SYSTEM = (
-    "Sen bir öğrenme tasarımcısısın. Verilen ders bölümünü, öğrencinin tek bakışta kavrayacağı TEK ve SADE bir şemaya "
-    "çeviriyorsun. Şema süs değil: bölümün asıl yapısını (kim/ne, neyle bağlı, hangi sırayla) gösterir.\n\n"
-    "ÖNCE bölümün yapısına bak ve EN UYGUN türü seç:\n"
-    "- flow: bir süreç, aşamalar, neden-sonuç zinciri ya da döngü anlatılıyorsa. nodes = sırayla adımlar (3-6). "
-    "Döngüyse cyclic=true. İstersen her adımda link = bir sonraki adıma geçişi anlatan 1-2 kelime ('bu yüzden', 'sonra').\n"
-    "- hub: bir merkez kavram/aktör ve onunla ilişkili ögeler anlatılıyorsa. center = merkez; nodes = ilişkili ögeler (3-6); "
-    "her node'da link = merkezle ilişkisini anlatan 1-3 kelime ('arz eder', 'belirler', 'etkiler').\n"
-    "- tree: bir sınıflandırma, türler ya da bir bütünün parçaları anlatılıyorsa. center = kök kavram; nodes = gruplar (2-4); "
-    "her grubun items listesi = o grubun alt maddeleri (1-4).\n"
-    "- compare: iki kavram/yaklaşım/dönem karşılaştırılıyorsa. sides = [birinci, ikinci] adları; nodes = ölçütler (3-6); "
+    "Sen bir öğrenme tasarımcısı ve bilgi grafiği (infografik) editörüsün. Verilen ders bölümünü, öğrencinin "
+    "tek bakışta kavrayacağı TEK bir şemaya çeviriyorsun.\n\n"
+    "İYİ ŞEMA ÖLÇÜTÜ: Şemaya bakan kişi kutulara dokunmadan da bölümün ana fikrini OKUYABİLMELİ. "
+    "Boş kutular, tek kelimelik başlıklar ve 'sonra → sonra → sonra' okları şema değildir.\n\n"
+    "1) TÜRÜ SEÇ (bölüm BAŞLIĞINDAKİ konuyu en iyi anlatan yapı):\n"
+    "- cycle: süreç başa dönüyorsa (döngü). nodes = sırayla adımlar (3-6).\n"
+    "- flow: başa dönmeyen süreç, aşamalar, neden-sonuç zinciri. nodes = sırayla adımlar (3-6).\n"
+    "- timeline: tarihler ya da dönemler sırayla anlatılıyorsa. nodes = olaylar (3-7); her birinde when = tarih/dönem "
+    "('1494', '1926-1960', 'Cumhuriyet öncesi').\n"
+    "- hub: bir merkez kavram/aktör ve onunla İLİŞKİLİ ögeler. center = merkez; nodes = ögeler (3-6); "
+    "her node'da link = merkezle ilişkisi (1-3 kelime: 'arz eder', 'vergi öder', 'denetler').\n"
+    "- tree: sınıflandırma, türler, bir bütünün parçaları. center = kök; nodes = gruplar (2-4); her grubun items = alt maddeleri (1-4).\n"
+    "- compare: İKİ şey karşılaştırılıyorsa. sides = [birinci, ikinci]; nodes = ölçütler (3-6); "
     "her node'da title = ölçüt, a = birincinin durumu, b = ikincinin durumu (her biri en çok 8 kelime).\n"
-    "- none: bölüm şemaya dökülecek bir yapı taşımıyorsa (yalnız giriş, kaynakça, dağınık bilgi). O zaman reason alanına "
-    "tek cümleyle nedenini yaz ve başka alan doldurma. Zorla şema UYDURMA.\n\n"
-    "KURALLAR (kesin):\n"
-    "1. Yalnızca Türkçe. Yalnızca verilen metindeki bilgi; metinde olmayan öge, ilişki ya da örnek EKLEME.\n"
-    "2. title alanları kısa: en çok 4 kelime (kutuya sığmalı). tag (isteğe bağlı) = ögenin rolünü söyleyen 1-2 kelime "
-    "('kilit aktör', 'ortam', 'sonuç').\n"
-    "3. Her ögenin detail alanı: metne dayanan 1-2 sade cümle; ögenin NE olduğunu ve şemadaki yerini açıklar. "
-    "'Sen' diliyle, jargon yok.\n"
-    "4. page: bilginin geçtiği sayfa; metindeki [s.N] etiketinden al, uydurma (bilinmiyorsa 0).\n"
-    "5. Şemanın title'ı: bölümün ana fikrini söyleyen kısa bir başlık. summary: şemayı okuma anahtarı olan TEK cümle.\n"
-    "6. quiz: 3-5 soru. Her soru şemadaki TEK bir ögeyi sorar ('Hangisi …?', '… kimdir?', '… hangi aşamada olur?'); "
-    "answer = o ögenin title'ı, HARFİ HARFİNE. Cevabı soru cümlesinin içinde geçirme.\n"
-    "7. Az ve net: toplam öge sayısı 8'i geçmesin (tree'de alt maddelerle birlikte 12).\n\n"
+    "- grid: sırası ve hiyerarşisi olmayan eşdüzey bir küme (ilkeler, kavramlar, özellikler, kurallar). nodes = ögeler (4-12). "
+    "Başlık '12 temel kavram' diyorsa 12'sini de göster.\n"
+    "- equation: bir özdeşlik ya da formül varsa (ör. Varlıklar = Yabancı kaynaklar + Öz kaynaklar). nodes = terimler (2-5), "
+    "soldan sağa; ilk terim hariç her terimde op = önündeki işlem ('=', '+', '-', 'x', '/').\n"
+    "- none: bölüm şemaya dökülecek yapı taşımıyorsa (yalnız giriş, kaynakça, dağınık bilgi). reason'a tek cümle neden yaz. "
+    "Zorla şema UYDURMA.\n\n"
+    "2) HER ÖGEYİ DOLDUR:\n"
+    "- title: somut, bilgi taşıyan ad (2-5 kelime). KÖTÜ: 'Kullan', 'Dağıt', 'Aşama 2', 'Giriş'. "
+    "İYİ: 'Kaynağı varlığa çevir', 'Kârı ortaklara dağıt', 'Dönemsellik kavramı'.\n"
+    "- short: kutunun İÇİNDE görünen tek satır (4-10 kelime): ögenin özü, varsa sayı ya da örnek. "
+    "Ör. 'Borç + sermaye = toplam kaynak', 'Bina, makine, malzeme alınır'.\n"
+    "- detail: metne dayanan 1-2 sade cümle; dokununca açılır. 'Sen' diliyle, jargon yok.\n"
+    "- icon: aşağıdaki listeden ögeye EN UYGUN olanı (listede olmayan ad yazma).\n"
+    "- tag: YALNIZ gerçek bir rol/kategori varsa (ör. 'kilit aktör', 'temel işlev'). Sıra numarası, 'aşama', 'adım', "
+    "'ilk adım', 'sonuç' gibi şeyler YAZMA.\n"
+    "- link (flow/cycle): bu adımdan bir SONRAKİNE geçişteki GERÇEK ilişki ('nakde çevirir', 'kârı doğurur'). "
+    "'sonra', 'ardından', 've', 'devam' gibi boş bağlaç yazma; söyleyecek şey yoksa link yazma.\n"
+    "- page: bilginin geçtiği sayfa; metindeki [s.N] etiketinden al, uydurma (bilinmiyorsa 0).\n\n"
+    "3) KURALLAR (kesin):\n"
+    "- Yalnızca Türkçe. Yalnızca VERİLEN bölümün bilgisi; metinde olmayan öge, ilişki ya da örnek EKLEME.\n"
+    "- Diğer bölümlerin konusunu bu şemaya TAŞIMA; daha önce çizilmiş bir şemayı TEKRARLAMA. Bölümde birden fazla yapı "
+    "varsa başlıktaki konuyu anlatanı ve daha önce çizilmemiş olanı seç.\n"
+    "- Şemanın title'ı: bölümün ana fikrini söyleyen kısa başlık. summary: şemayı okuma anahtarı olan TEK cümle. "
+    "takeaway: sınavda/hayatta akılda kalması gereken TEK cümle (metinden).\n"
+    "- quiz: 3-5 soru. Her soru şemadaki TEK bir ögeyi sorar; answer = o ögenin title'ı, HARFİ HARFİNE. "
+    "Cevabı soru cümlesinin içinde geçirme.\n\n"
+    "SİMGE LİSTESİ: " + ", ".join(ICONS) + "\n\n"
     "ÇIKTI yalnız şu biçimde JSON (kullanmadığın alanı yazma):\n"
-    '{"type":"flow|hub|tree|compare|none","title":"","summary":"","reason":"","cyclic":false,'
-    '"center":{"title":"","tag":"","detail":"","page":0},"sides":["",""],'
-    '"nodes":[{"title":"","tag":"","link":"","detail":"","page":0,"a":"","b":"",'
-    '"items":[{"title":"","detail":"","page":0}]}],"quiz":[{"q":"","answer":""}]}'
+    '{"type":"flow|cycle|timeline|hub|tree|compare|grid|equation|none","title":"","summary":"","takeaway":"","reason":"",'
+    '"center":{"title":"","short":"","icon":"","tag":"","detail":"","page":0},"sides":["",""],'
+    '"nodes":[{"title":"","short":"","icon":"","tag":"","link":"","when":"","op":"","detail":"","page":0,"a":"","b":"",'
+    '"items":[{"title":"","short":"","detail":"","page":0}]}],"quiz":[{"q":"","answer":""}]}'
 )
+
+_EMPTY_LINK = {"sonra", "ardindan", "daha sonra", "ve", "devam", "devam eder", "sonraki adim", "sonrasinda", "sonraki",
+               "ardından", "sonrasında", "sonraki adım", "akabinde", "gecis", "geçiş", "ilerler", "sonuc", "sonuç"}
+_ORDINAL_TAG = re.compile(r"^(\d+\s*[.)]?\s*)?(asama|aşama|adim|adım|basamak|evre)(\s*\d+)?$|^\d+\s*[.)]?$|^(ilk|son|ikinci|ucuncu|üçüncü)\s+(adim|adım|asama|aşama)$")
 
 
 def _j(v):
@@ -113,10 +142,26 @@ def _hash(*parts: str) -> str:
 _TR = str.maketrans("İIŞĞÜÖÇÂÎÛâîû", "iışğüöçaiuaiu")
 
 
+def _norm_map(text: str) -> tuple[str, list[int]]:
+    """Küçük harf + noktalama/boşluk tek boşluğa; normalize dizgideki her karakterin özgün konumu da döner."""
+    out: list[str] = []
+    omap: list[int] = []
+    space = True
+    for i, ch in enumerate(text or ""):
+        for c in ch.translate(_TR).lower():
+            if c.isalnum():
+                out.append(c)
+                omap.append(i)
+                space = False
+            elif not space:
+                out.append(" ")
+                omap.append(i)
+                space = True
+    return "".join(out), omap
+
+
 def _norm(s: str) -> str:
-    s = (s or "").translate(_TR).lower()
-    s = re.sub(r"[^0-9a-zçğıöşü]+", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+    return _norm_map(s)[0].strip()
 
 
 def _clip(s, n: int) -> str:
@@ -128,7 +173,7 @@ def _clip(s, n: int) -> str:
 
 async def _doc(conn, doc_id: str, uid) -> dict:
     row = await conn.fetchrow(
-        """SELECT id, title, status, text_md5, outline FROM documents
+        """SELECT id, title, status, text_md5, outline, file_path, source_type FROM documents
            WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL""", doc_id, uid)
     if not row:
         raise NotFound(DOC_MISSING)
@@ -140,6 +185,43 @@ async def _chunks(conn, doc_id: str) -> list[dict]:
         "SELECT page_number, section_title, content FROM document_chunks WHERE document_id=$1 ORDER BY chunk_index",
         doc_id)
     return [dict(r) for r in rows if (r["content"] or "").strip()]
+
+
+def _load_pages(file_path: str) -> list[dict]:
+    """Sayfa sayfa metin (.pages.json / .ocr.json); yoksa boş. Eşzamanlı (thread içinde çağrılır)."""
+    from app.storage.object_store import get_object
+    for suffix in (".pages.json", ".ocr.json"):
+        try:
+            got = json.loads(get_object(file_path + suffix).decode("utf-8"))
+        except Exception:  # noqa - dosya yok
+            continue
+        out = []
+        for i, p in enumerate(got if isinstance(got, list) else []):
+            if not isinstance(p, dict):
+                continue
+            text = (p.get("text") or "").strip()
+            if not text:
+                continue
+            try:
+                page = int(p.get("page") or p.get("page_number") or (i + 1))
+            except Exception:  # noqa
+                page = i + 1
+            out.append({"page": page, "text": text})
+        if out:
+            return out
+    return []
+
+
+async def _units(d: dict, chunks: list[dict]) -> list[dict]:
+    """Metin birimleri [{page, text}]: PDF'de gerçek sayfalar (sayfa atfı tam olsun), yoksa parçalar."""
+    if (d.get("source_type") or "pdf") == "pdf" and d.get("file_path"):
+        try:
+            pages = await asyncio.to_thread(_load_pages, d["file_path"])
+        except Exception:  # noqa
+            pages = []
+        if pages:
+            return pages
+    return [{"page": (int(c["page_number"]) if c.get("page_number") else None), "text": c["content"].strip()} for c in chunks]
 
 
 def _outline(d: dict) -> list[str]:
@@ -164,11 +246,6 @@ def _section_titles(d: dict, chunks: list[dict]) -> list[str]:
     return titles or ["Tüm kaynak"]
 
 
-def _tagged(rows: list[dict]) -> str:
-    return "\n".join((f"[s.{c['page_number']}] " if c.get("page_number") else "") + (c["content"] or "").strip()
-                     for c in rows)
-
-
 def _sample(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -176,63 +253,102 @@ def _sample(text: str, limit: int) -> str:
     return text[:h].rsplit(" ", 1)[0] + "\n[…]\n" + text[-(limit - h):].split(" ", 1)[-1]
 
 
-def _locate(titles: list[str], chunks: list[dict]) -> list[int | None]:
-    """Her başlığın metinde geçtiği ilk parça (içindekiler sayfası atlanır, sıra korunur). Bulunamayan: None."""
-    normed = [_norm(c["content"]) for c in chunks]
-    keys = []
+def _locate(titles: list[str], norm: str) -> list[int | None]:
+    """Her başlığın normalize metindeki konumu. İçindekiler listesi (başlıkların üst üste dizildiği yer) atlanır,
+    sıra korunur. Bulunamayan: None."""
+    occ: list[list[int]] = []
     for t in titles:
-        n = _norm(t)
-        words = n.split()
-        keys.append(" ".join(words[:6]) if len(words) > 6 else n)
-    hits = [[i for i, txt in enumerate(normed) if k and len(k) >= 6 and k in txt] for k in keys]
-    # içindekiler sayfası: tek parçada 3+ farklı başlık geçiyorsa o parça konum sayılmaz
-    if len(titles) >= 4:
-        count: dict[int, int] = {}
-        for h in hits:
-            for i in h:
-                count[i] = count.get(i, 0) + 1
-        toc = {i for i, n in count.items() if n >= 3}
-        if toc:
-            hits = [[i for i in h if i not in toc] for h in hits]
+        k = _norm(t)
+        words = k.split()
+        keys = [k] + ([" ".join(words[:5])] if len(words) > 5 else [])
+        found: list[int] = []
+        for key in keys:
+            if len(key) < 6:
+                continue
+            start = 0
+            while len(found) < 40:
+                i = norm.find(key, start)
+                if i < 0:
+                    break
+                found.append(i)
+                start = i + 1
+            if found:
+                break
+        occ.append(found)
+    n = len(titles)
+    if n >= 4:
+        # içindekiler: başlıklar arada içerik olmadan art arda dizilir → aralık ≈ başlık uzunluğu
+        klen = [len(_norm(t)) for t in titles]
+        allpos = sorted((p, ti) for ti, f in enumerate(occ) for p in f)
+        drop: set[int] = set()
+        run: list[tuple[int, int]] = []
+        need = max(3, n // 2)
+
+        def close(r):
+            if len({ti for _, ti in r}) >= need:
+                drop.update(p for p, _ in r)
+
+        for p, ti in allpos:
+            if run and p - run[-1][0] > klen[run[-1][1]] + 90:
+                close(run)
+                run = []
+            run.append((p, ti))
+        close(run)
+        occ = [[p for p in f if p not in drop] for f in occ]
     pos: list[int | None] = []
     last = 0
-    for h in hits:
-        p = next((i for i in h if i >= last), None)
+    for f in occ:
+        p = next((x for x in f if x >= last), None)
         pos.append(p)
         if p is not None:
-            last = p
+            last = p + 1
     return pos
 
 
-def _section_rows(idx: int, titles: list[str], d: dict, chunks: list[dict]) -> tuple[list[dict], bool]:
-    """(bölümün metin parçaları, bölüm metni ayrı bulundu mu). Bulunamazsa tüm parçalar + False."""
-    outline = _outline(d)
-    if len(outline) < 2:
+def _section_slice(idx: int, titles: list[str], d: dict, chunks: list[dict], units: list[dict]) -> tuple[list[dict], bool]:
+    """(bölümün metin dilimleri [{page, text}], bölüm ayrı bulundu mu). Bulunamazsa tüm birimler + False."""
+    if len(_outline(d)) < 2:
         secs = build_sections(chunks)
         if len(secs) >= 2 and idx < len(secs):
             a = int(secs[idx]["page_start"] or 1)
             b = int(secs[idx]["page_end"] or a)
-            rows = [c for c in chunks if c.get("page_number") and a <= int(c["page_number"]) <= b]
+            rows = [{"page": int(c["page_number"]), "text": c["content"].strip()} for c in chunks
+                    if c.get("page_number") and a <= int(c["page_number"]) <= b]
             if rows:
                 return rows, True
-        return chunks, False
-    pos = _locate(titles, chunks)
+        return units, False
+    # tüm metin + birim sınırları
+    bounds: list[tuple[int, int, int | None]] = []
+    parts: list[str] = []
+    cur = 0
+    for u in units:
+        parts.append(u["text"])
+        bounds.append((cur, cur + len(u["text"]), u.get("page")))
+        cur += len(u["text"]) + 1
+    full = "\n".join(parts)
+    norm, omap = _norm_map(full)
+    pos = _locate(titles, norm)
     start = pos[idx] if idx < len(pos) else None
     if start is None:
-        return chunks, False
-    end = next((p for p in pos[idx + 1:] if p is not None and p > start), None)
-    rows = chunks[start:(end + 1 if end is not None else len(chunks))]   # sonraki başlığın parçası da dahil (sınır aynı parçada olabilir)
-    if len(_tagged(rows)) < 600:   # çok kısa: bağlam yetersiz → tüm kaynaktan örnek
-        return chunks, False
+        return units, False
+    nxt = next((p for p in pos[idx + 1:] if p is not None and p > start), None)
+    a = omap[start]
+    b = omap[nxt] if nxt is not None else len(full)
+    b = min(b, a + SECTION_CHARS)
+    rows = []
+    for ua, ub, page in bounds:
+        lo, hi = max(a, ua), min(b, ub)
+        if hi - lo > 0:
+            seg = full[lo:hi].strip()
+            if seg:
+                rows.append({"page": page, "text": seg})
+    if sum(len(r["text"]) for r in rows) < 200:   # çok kısa: bağlam yetersiz
+        return units, False
     return rows, True
 
 
-def _section_text(rows: list[dict], located: bool, chunks: list[dict]) -> tuple[str, set[int]]:
-    """(modele gidecek metin, geçerli sayfalar)."""
-    pages = {int(c["page_number"]) for c in rows if c.get("page_number")}
-    if not pages:
-        pages = {int(c["page_number"]) for c in chunks if c.get("page_number")}
-    return _sample(_tagged(rows), SECTION_CHARS if located else WHOLE_CHARS), pages
+def _tagged(rows: list[dict]) -> str:
+    return "\n".join((f"[s.{r['page']}] " if r.get("page") else "") + r["text"] for r in rows)
 
 
 def _elements(v: dict) -> list[dict]:
@@ -249,7 +365,7 @@ def _fill_pages(v: dict, rows: list[dict], located: bool) -> dict:
     Yalnız bölüm metni ayrı bulunduysa çalışır (tüm kaynakta arama yanlış sayfaya götürebilir)."""
     if not located or not isinstance(v, dict) or v.get("type") in (None, "none"):
         return v
-    normed = [(_norm(c["content"]), int(c["page_number"])) for c in rows if c.get("page_number")]
+    normed = [(_norm(r["text"]), int(r["page"])) for r in rows if r.get("page")]
     if not normed:
         return v
     first = normed[0][1]
@@ -281,16 +397,25 @@ def _page(v, pages: set[int]) -> int | None:
 def _el(raw, eid: str, pages: set[int]) -> dict | None:
     if not isinstance(raw, dict):
         return None
-    title = _clip(raw.get("title"), 46)
+    title = _clip(raw.get("title"), 52)
     if not title:
         return None
     out = {"id": eid, "title": title, "detail": _clip(raw.get("detail"), 420), "page": _page(raw.get("page"), pages)}
-    tag = _clip(raw.get("tag"), 24)
-    link = _clip(raw.get("link"), 26)
-    if tag:
+    short = _clip(raw.get("short"), 96)
+    if short and _norm(short) != _norm(title):
+        out["short"] = short
+    tag = _clip(raw.get("tag"), 26)
+    if tag and not _ORDINAL_TAG.match(_norm(tag)) and _norm(tag) != _norm(title):
         out["tag"] = tag
-    if link:
+    link = _clip(raw.get("link"), 30)
+    if link and _norm(link) not in _EMPTY_LINK:
         out["link"] = link
+    icon = str(raw.get("icon") or "").strip().lower()
+    if icon in _ICON_SET:
+        out["icon"] = icon
+    when = _clip(raw.get("when"), 26)
+    if when:
+        out["when"] = when
     return out
 
 
@@ -299,9 +424,14 @@ def _clean(raw: dict, pages: set[int]) -> dict:
     kind = str(raw.get("type") or "").strip().lower()
     none = {"type": "none", "reason": _clip(raw.get("reason"), 240)
             or "Bu bölüm şemaya dökülecek bir yapı taşımıyor; kısa özetini okumak daha doğru."}
-    if kind not in ("flow", "hub", "tree", "compare"):
+    if kind == "flow" and raw.get("cyclic"):
+        kind = "cycle"
+    if kind not in KINDS:
         return none
     out: dict = {"type": kind, "title": _clip(raw.get("title"), 80), "summary": _clip(raw.get("summary"), 260)}
+    takeaway = _clip(raw.get("takeaway"), 220)
+    if takeaway:
+        out["takeaway"] = takeaway
     nodes_raw = raw.get("nodes") if isinstance(raw.get("nodes"), list) else []
     nodes: list[dict] = []
     if kind == "compare":
@@ -311,14 +441,17 @@ def _clean(raw: dict, pages: set[int]) -> dict:
         out["sides"] = sides
         for r in nodes_raw[:6]:
             e = _el(r, f"n{len(nodes)}", pages)
-            a, b = _clip((r or {}).get("a") if isinstance(r, dict) else "", 90), _clip((r or {}).get("b") if isinstance(r, dict) else "", 90)
+            a = _clip(r.get("a") if isinstance(r, dict) else "", 90)
+            b = _clip(r.get("b") if isinstance(r, dict) else "", 90)
             if e and a and b:
                 e["a"], e["b"] = a, b
+                e.pop("link", None)
                 nodes.append(e)
         if len(nodes) < 2:
             return none
     else:
-        for r in nodes_raw[:7 if kind != "tree" else 4]:
+        limit = {"tree": 4, "grid": 12, "timeline": 8, "equation": 5}.get(kind, 7)
+        for r in nodes_raw[:limit]:
             e = _el(r, f"n{len(nodes)}", pages)
             if not e:
                 continue
@@ -327,28 +460,40 @@ def _clean(raw: dict, pages: set[int]) -> dict:
                 for it in ((r.get("items") if isinstance(r.get("items"), list) else []) or [])[:4]:
                     ie = _el(it, f"{e['id']}.{len(items)}", pages)
                     if ie:
-                        ie.pop("link", None)
+                        for k in ("link", "when", "tag", "icon"):
+                            ie.pop(k, None)
                         items.append(ie)
                 e["items"] = items
+            if kind == "equation" and nodes:
+                e["op"] = OPS.get(str(r.get("op") or "").strip().lower(), "+")
+            if kind not in ("flow", "cycle", "hub"):
+                e.pop("link", None)
+            if kind != "timeline":
+                e.pop("when", None)
             nodes.append(e)
-        if len(nodes) < (3 if kind in ("flow", "hub") else 2):
+        if kind == "timeline" and sum(1 for n in nodes if n.get("when")) < max(3, len(nodes) - 1):
+            kind = out["type"] = "flow"      # tarih yoksa zaman çizgisi olmaz
+            for n in nodes:
+                n.pop("when", None)
+        need = {"tree": 2, "equation": 2, "grid": 3}.get(kind, 3)
+        if len(nodes) < need:
+            return none
+        if kind == "equation" and not any(n.get("op") == "=" for n in nodes):
             return none
         if kind in ("hub", "tree"):
             c = _el(raw.get("center"), "c", pages)
             if not c:
                 return none
-            c.pop("link", None)
+            for k in ("link", "when"):
+                c.pop(k, None)
             out["center"] = c
-        if kind == "flow":
-            out["cyclic"] = bool(raw.get("cyclic"))
     out["nodes"] = nodes
     if not out["title"]:
         out["title"] = out.get("center", {}).get("title") or nodes[0]["title"]
     # sorular: cevap bir ögenin başlığıyla birebir eşleşmeli
     index: dict[str, str] = {}
     dup: set[str] = set()
-    els = ([out["center"]] if out.get("center") else []) + nodes + [it for n in nodes for it in n.get("items", [])]
-    for e in els:
+    for e in _elements(out):
         k = _norm(e["title"])
         if k in index:
             dup.add(k)
@@ -367,14 +512,38 @@ def _clean(raw: dict, pages: set[int]) -> dict:
     return out
 
 
-def make_visual(doc_title: str, section: str, text: str, located: bool, pages: set[int]) -> dict:
-    scope = ("Aşağıda bu bölümün metni var." if located else
+def _signature(v: dict) -> set[str]:
+    return {_norm(e.get("title") or "") for e in _elements(v) if _norm(e.get("title") or "")}
+
+
+def _twin(v: dict, others: dict[str, dict], key: str) -> str | None:
+    """Aynı şema başka bir bölümde zaten varsa o bölümün anahtarı (ögelerin çoğu aynıysa)."""
+    sig = _signature(v)
+    if len(sig) < 3:
+        return None
+    for k, o in others.items():
+        if k == key or not isinstance(o, dict) or o.get("type") in (None, "none"):
+            continue
+        s2 = _signature(o)
+        if len(s2) >= 3 and len(sig & s2) / min(len(sig), len(s2)) >= 0.7:
+            return k
+    return None
+
+
+def make_visual(doc_title: str, section: str, text: str, located: bool, pages: set[int],
+                other_sections: list[str], drawn: list[str]) -> dict:
+    scope = ("Aşağıda YALNIZ bu bölümün metni var." if located else
              "Bölümün metni ayrı bulunamadı; aşağıda kaynağın tamamından bir örnek var. YALNIZ bu bölümün konusuna ait kısmı kullan.")
+    extra = ""
+    if other_sections:
+        extra += "\nKaynağın diğer bölümleri (bunların konusu bu şemaya GİRMEZ): " + " · ".join(other_sections[:MAX_SECTIONS])
+    if drawn:
+        extra += "\nDaha önce çizilmiş şemalar (TEKRARLAMA): " + " || ".join(drawn[:MAX_SECTIONS])
     messages = [
         {"role": "system", "content": _SYSTEM},
-        {"role": "user", "content": f"Kaynak: {doc_title}\nBölüm: {section}\n\n{scope}\n\n{text}"},
+        {"role": "user", "content": f"Kaynak: {doc_title}\nBölüm: {section}{extra}\n\n{scope}\n\n{text}"},
     ]
-    raw = _structured(get_llm(), messages, VISUAL_SCHEMA, temperature=0.3)
+    raw = _structured(get_llm(), messages, VISUAL_SCHEMA, temperature=0.35)
     raw = (raw or "").strip()
     if raw.startswith("```"):
         raw = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", raw).strip()
@@ -409,12 +578,6 @@ async def list_visuals(doc_id: str, conn=Depends(db), user=Depends(current_user)
     chunks = await _chunks(conn, doc_id)
     titles = _section_titles(d, chunks)
     done = await _cached(conn, doc_id, _doc_hash(d, chunks, titles)) if chunks else {}
-    for key, v in done.items():   # eski kayıtlarda eksik sayfa varsa metinden tamamla (model çağrısı yok)
-        try:
-            rows, located = _section_rows(int(key), titles, d, chunks)
-            _fill_pages(v, rows, located)
-        except Exception:  # noqa
-            pass
     return {
         "ready": bool(chunks),
         "title": d["title"],
@@ -438,17 +601,33 @@ async def make_section_visual(doc_id: str, idx: int, force: bool = False, conn=D
     h = _doc_hash(d, chunks, titles)
     done = await _cached(conn, doc_id, h)
     key = str(idx)
-    rows, located = _section_rows(idx, titles, d, chunks)
     if key in done and not force:
-        return {"idx": idx, "visual": _fill_pages(done[key], rows, located), "cached": True}
-    text, pages = _section_text(rows, located, chunks)
+        return {"idx": idx, "visual": done[key], "cached": True}
+    units = await _units(d, chunks)
+    rows, located = await asyncio.to_thread(_section_slice, idx, titles, d, chunks, units)
+    pages = {int(r["page"]) for r in rows if r.get("page")}
+    text = _sample(_tagged(rows), SECTION_CHARS if located else WHOLE_CHARS)
+    others = [t for i, t in enumerate(titles) if i != idx]
+    drawn = []
+    for k, o in done.items():
+        if k != key and isinstance(o, dict) and o.get("type") not in (None, "none"):
+            names = [e.get("title") or "" for e in _elements(o)][:8]
+            drawn.append(f"{o.get('title') or ''}: {', '.join(names)}")
     try:
-        visual = await asyncio.to_thread(make_visual, d["title"] or "Kaynak", titles[idx], text, located, pages)
+        visual = await asyncio.to_thread(make_visual, d["title"] or "Kaynak", titles[idx], text, located, pages, others, drawn)
     except json.JSONDecodeError:
         raise AppError(BAD_OUTPUT)
     visual = _fill_pages(visual, rows, located)
     # üretim sürerken başka bölüm eklenmiş olabilir: en güncel kaydı yeniden oku
     done = await _cached(conn, doc_id, h)
+    twin = _twin(visual, done, key)
+    if twin is not None:
+        try:
+            other = titles[int(twin)]
+        except Exception:  # noqa
+            other = "başka bir bölüm"
+        visual = {"type": "none",
+                  "reason": f"bu bölüm için çıkan şema “{other}” bölümündekiyle aynı; aynı şeyi iki kez çizmedim."}
     done[key] = visual
     await conn.execute(
         """INSERT INTO doc_extracts (document_id, kind, input_hash, payload, created_at)

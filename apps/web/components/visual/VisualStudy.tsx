@@ -12,12 +12,13 @@
  *   "Adım adım anlat" (ögeler sırayla belirir); "Kendini dene" (doğru ögeye dokun).
  * - Süs yok: klasik tema (krem zemin, mor vurgu, serif başlık). Bağlantı çizgileri ölçülerek çizilir.
  */
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronLeft, ChevronRight, FileDown, Plus, RotateCcw } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, FileDown, Lightbulb, Plus, RotateCcw } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { toast } from "@/components/Toast";
 import type { El, Visual } from "@/lib/visualPdf";
+import { Figure } from "./figures";
 
 type Section = { idx: number; title: string; done: boolean };
 type Listing = { ready: boolean; title: string; sections: Section[]; visuals: Record<string, Visual>; cost: number };
@@ -122,7 +123,11 @@ export default function VisualStudy({ open, docId, title, onClose, onGoPage, onA
       <style>{`@keyframes vsShake{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
 .vs-shake{animation:vsShake .32s ease-in-out}
 @keyframes vsIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-.vs-in{animation:vsIn .35s ease both}`}</style>
+.vs-in{animation:vsIn .35s ease both}
+.vs-pop{animation:vsIn .42s ease backwards}
+@keyframes vsDrop{0%{transform:translateY(0);opacity:0}15%{opacity:1}85%{opacity:1}100%{transform:translateY(34px);opacity:0}}
+.vs-drop{animation:vsDrop 2.2s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.vs-in,.vs-pop,.vs-drop{animation:none}}`}</style>
 
       <header className="flex shrink-0 items-center gap-2 border-b bg-surface px-2 pb-1.5"
               style={{ paddingTop: "max(6px, env(safe-area-inset-top))" }}>
@@ -314,12 +319,15 @@ function Scene({ visual, sectionNo, sectionTitle, onGoPage, onAddNote, onPdf, pd
 
   const shown = hot ? byId[hot] : null;
   const label = (e: El) =>
-    e.tag ? e.tag
-      : e.id === "c" ? (kind === "tree" ? "Ana kavram" : "Merkez")
-        : kind === "flow" ? `Adım ${order.indexOf(e.id) + 1}`
-          : kind === "compare" ? "Ölçüt"
-            : e.id.includes(".") ? (byId[top(e.id)]?.title || "Alt madde")
-              : kind === "tree" ? "Grup" : "Öge";
+    e.when ? e.when
+      : e.tag ? e.tag
+        : e.id === "c" ? (kind === "tree" ? "Ana kavram" : "Merkez")
+          : kind === "flow" || kind === "cycle" ? `Adım ${order.indexOf(e.id) + 1}`
+            : kind === "compare" ? "Ölçüt"
+              : kind === "equation" ? "Terim"
+                : e.id.includes(".") ? (byId[top(e.id)]?.title || "Alt madde")
+                  : kind === "tree" ? "Grup"
+                    : kind === "grid" ? `${order.indexOf(e.id) + 1} / ${nodes.length}` : "Öge";
 
   async function addNote(e: El) {
     if (!onAddNote || saving) return;
@@ -333,10 +341,9 @@ function Scene({ visual, sectionNo, sectionTitle, onGoPage, onAddNote, onPdf, pd
     else toast.error("Not eklenemedi. Birkaç saniye sonra tekrar dene.");
   }
 
-  const fig = { nodes, center, stateOf, tap, numbered: kind === "flow" };
 
   return (
-    <div className="vs-in mx-auto w-full max-w-[1080px] px-4 pt-6 sm:px-6">
+    <div className="vs-in mx-auto w-full max-w-[1260px] px-4 pt-6 sm:px-6">
       <div className="mx-auto max-w-[720px] text-center">
         <p className="eyebrow">Bölüm {sectionNo} · {sectionTitle}</p>
         <h2 className="mt-2 font-heading text-[26px] leading-tight sm:text-[30px]">{visual.title}</h2>
@@ -382,11 +389,9 @@ function Scene({ visual, sectionNo, sectionTitle, onGoPage, onAddNote, onPdf, pd
         )}
       </div>
 
-      <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
         <figure className="rounded-[22px] border bg-surface p-4 shadow-[0_1px_2px_rgba(20,25,40,.05),0_10px_30px_-18px_rgba(20,25,40,.25)] sm:p-7">
-          {kind === "flow" && <FlowFig {...fig} cyclic={!!visual.cyclic} />}
-          {(kind === "hub" || kind === "tree") && center && <BranchFig {...fig} center={center} tree={kind === "tree"} hot={hot} />}
-          {kind === "compare" && <CompareFig {...fig} sides={visual.sides || ["", ""]} />}
+          <Figure visual={visual} stateOf={stateOf} tap={tap} hot={hot} />
         </figure>
 
         <section aria-live="polite"
@@ -424,7 +429,12 @@ function Scene({ visual, sectionNo, sectionTitle, onGoPage, onAddNote, onPdf, pd
             <div key={shown.id} className="vs-in">
               <p className="eyebrow">{label(shown)}</p>
               <h3 className="mt-1.5 font-heading text-[22px] leading-snug">{shown.title}</h3>
-              {shown.detail && <p className="mt-2 text-[15px] leading-relaxed">{shown.detail}</p>}
+              {(shown.detail || shown.short) && <p className="mt-2 text-[15px] leading-relaxed">{shown.detail || shown.short}</p>}
+              {shown.link && (kind === "flow" || kind === "cycle" || kind === "hub") && (
+                <p className="mt-2 text-sm italic text-text-secondary">
+                  {kind === "hub" ? "Merkezle ilişkisi" : "Sonraki adıma"}: {shown.link}
+                </p>
+              )}
               {kind === "compare" && shown.a && shown.b && visual.sides && (
                 <dl className="mt-3 space-y-1.5 text-sm">
                   <div><dt className="inline font-semibold text-accent-purple">{visual.sides[0]}: </dt><dd className="inline">{shown.a}</dd></div>
@@ -455,207 +465,13 @@ function Scene({ visual, sectionNo, sectionTitle, onGoPage, onAddNote, onPdf, pd
           )}
         </section>
       </div>
-      {footer}
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ parçalar */
-
-type FigProps = {
-  nodes: El[];
-  center?: El;
-  stateOf: (id: string) => string;
-  tap: (id: string) => void;
-  numbered: boolean;
-};
-
-const STATE: Record<string, string> = {
-  idle: "border-border bg-surface",
-  on: "border-accent-purple bg-accent-soft shadow-[0_0_0_3px_var(--accent-soft)]",
-  near: "border-border bg-surface",
-  dim: "border-border bg-surface opacity-30",
-  hide: "pointer-events-none invisible opacity-0",
-  right: "border-success bg-success-bg",
-  wrong: "vs-shake border-danger bg-danger-bg",
-};
-
-function NodeBtn({ el, st, tap, num, showLink, big, small, plain }: {
-  el: El; st: string; tap: (id: string) => void; num?: number; showLink?: boolean; big?: boolean; small?: boolean;
-  /** grup başlığı: seçili değilken çerçevesiz (kutu içinde kutu olmasın) */
-  plain?: boolean;
-}) {
-  const look = plain && (st === "idle" || st === "near" || st === "dim")
-    ? `border-transparent bg-transparent${st === "dim" ? " opacity-30" : ""}`
-    : STATE[st] || STATE.idle;
-  return (
-    <button type="button" data-vid={el.id} onClick={(e) => { e.stopPropagation(); tap(el.id); }}
-            aria-pressed={st === "on"} tabIndex={st === "hide" ? -1 : 0}
-            className={`flex w-full items-center gap-3 border text-left transition-all duration-300 ${
-              small ? "min-h-[40px] rounded-full px-3.5 py-1.5" : plain ? "min-h-[44px] rounded-xl px-2.5 py-1.5" : "min-h-[56px] rounded-2xl px-3.5 py-2.5"} ${look}`}>
-      {num !== undefined && (
-        <span aria-hidden className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold tabular-nums ${
-          st === "on" ? "bg-accent-purple text-on-accent" : "bg-accent-soft text-accent-purple"}`}>{num}</span>
-      )}
-      <span className="min-w-0 flex-1">
-        {showLink && el.link && <span className="block text-[11.5px] italic leading-tight text-accent-purple">{el.link}</span>}
-        <span className={`block leading-snug [overflow-wrap:anywhere] ${small ? "text-[13.5px]" : big ? "font-heading text-[18px]" : "font-heading text-[16px]"}`}>{el.title}</span>
-        {!small && el.tag && <span className="mt-0.5 block text-[10.5px] font-semibold uppercase tracking-[.1em] text-text-secondary">{el.tag}</span>}
-      </span>
-    </button>
-  );
-}
-
-/** Akış: yukarıdan aşağı numaralı adımlar */
-function FlowFig({ nodes, stateOf, tap, cyclic }: FigProps & { cyclic: boolean }) {
-  return (
-    <div className="mx-auto flex max-w-[440px] flex-col">
-      {nodes.map((n, i) => {
-        const st = stateOf(n.id);
-        return (
-          <Fragment key={n.id}>
-            {i > 0 && (
-              <div aria-hidden className={`relative flex h-8 items-center justify-center transition-opacity duration-300 ${
-                st === "hide" ? "opacity-0" : st === "dim" ? "opacity-30" : ""}`}>
-                <svg width="12" height="32" viewBox="0 0 12 32" className="text-accent-purple">
-                  <path d="M6 2 V26 M2 22 L6 28 L10 22" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" opacity=".55" />
-                </svg>
-                {nodes[i - 1].link && (
-                  <span className="absolute left-[calc(50%+14px)] max-w-[42%] truncate text-[11.5px] italic text-text-secondary">{nodes[i - 1].link}</span>
-                )}
-              </div>
-            )}
-            <NodeBtn el={n} st={st} tap={tap} num={i + 1} />
-          </Fragment>
-        );
-      })}
-      {cyclic && (
-        <p className={`mt-3 flex items-center justify-center gap-1.5 text-xs text-text-secondary transition-opacity duration-300 ${
-          stateOf(nodes[nodes.length - 1].id) === "hide" ? "opacity-0" : ""}`}>
-          <RotateCcw size={13} aria-hidden /> Son adımdan sonra döngü başa döner
+      {visual.takeaway && mode !== "quiz" && (
+        <p className="mx-auto mt-5 flex max-w-[760px] items-start gap-3 rounded-2xl bg-accent-soft px-4 py-3 text-[15px] leading-relaxed">
+          <Lightbulb size={18} aria-hidden className="mt-0.5 shrink-0 text-accent-purple" />
+          <span><span className="font-semibold text-accent-purple">Akılda tut: </span>{visual.takeaway}</span>
         </p>
       )}
-    </div>
-  );
-}
-
-type Edge = { id: string; d: string; head: string };
-
-/** Merkez solda, dallar sağda; bağlantılar ölçülerek çizilir (hub ve ağaç ortak) */
-function BranchFig({ nodes, center, stateOf, tap, tree, hot }: FigProps & { center: El; tree: boolean; hot: string | null | undefined }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState<Edge[]>([]);
-  const [calm, setCalm] = useState(true);
-  useEffect(() => {
-    setCalm(typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-  }, []);
-
-  const measure = useCallback(() => {
-    const root = box.current;
-    if (!root) return;
-    const rb = root.getBoundingClientRect();
-    const c = root.querySelector<HTMLElement>('[data-vid="c"]')?.getBoundingClientRect();
-    if (!c) return;
-    const f = (v: number) => v.toFixed(1);
-    const out: Edge[] = [];
-    root.querySelectorAll<HTMLElement>("[data-edge]").forEach((n) => {
-      const r = n.getBoundingClientRect();
-      const x2 = r.left - rb.left - 3, y2 = r.top + r.height / 2 - rb.top;
-      let d: string;
-      if (r.left >= c.right - 4) {
-        // yan yana (tablet/masaüstü): merkezin sağından dala yumuşak eğri
-        const x1 = c.right - rb.left, y1 = c.top + c.height / 2 - rb.top;
-        const mx = (x1 + x2) / 2;
-        d = `M${f(x1)} ${f(y1)} C${f(mx)} ${f(y1)} ${f(mx)} ${f(y2)} ${f(x2)} ${f(y2)}`;
-      } else {
-        // alt alta (telefon): merkezin altından inen gövde, dala dirsekle döner
-        const x1 = c.left - rb.left + 18, y1 = c.bottom - rb.top;
-        d = `M${f(x1)} ${f(y1)} V${f(y2 - 10)} Q${f(x1)} ${f(y2)} ${f(x1 + 10)} ${f(y2)} H${f(x2)}`;
-      }
-      out.push({
-        id: n.dataset.edge || "",
-        d,
-        head: `M${f(x2 - 6)} ${f(y2 - 4)} L${f(x2)} ${f(y2)} L${f(x2 - 6)} ${f(y2 + 4)}`,
-      });
-    });
-    setEdges((prev) => (prev.length === out.length && prev.every((p, i) => p.id === out[i].id && p.d === out[i].d) ? prev : out));
-  }, []);
-
-  useLayoutEffect(() => {
-    measure();
-    const root = box.current;
-    if (!root || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => measure());
-    ro.observe(root);
-    return () => ro.disconnect();
-  }, [measure, nodes]);
-
-  return (
-    <div ref={box} className={`relative mx-auto grid grid-cols-1 gap-y-4 sm:items-center sm:gap-x-16 sm:gap-y-0 ${
-      tree ? "max-w-[640px] sm:grid-cols-[minmax(120px,.7fr)_minmax(0,1.6fr)]" : "max-w-[560px] sm:grid-cols-[minmax(120px,.85fr)_minmax(0,1.2fr)]"}`}>
-      <svg aria-hidden className="pointer-events-none absolute inset-0 h-full w-full overflow-visible text-accent-purple">
-        {edges.map((e) => {
-          const st = stateOf(e.id);
-          const lit = !hot || hot === "c" || top(hot) === e.id;
-          return (
-            <g key={e.id} className="transition-opacity duration-300" opacity={st === "hide" ? 0 : lit ? 0.7 : 0.18}>
-              <path d={e.d} fill="none" stroke="currentColor" strokeWidth="1.5" />
-              <path d={e.head} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              {!calm && lit && st !== "hide" && (
-                <circle key={e.d} r="2.6" fill="currentColor">
-                  <animateMotion dur="2.8s" repeatCount="indefinite" path={e.d} />
-                </circle>
-              )}
-            </g>
-          );
-        })}
-      </svg>
-      <div className="relative">
-        <NodeBtn el={center} st={stateOf(center.id)} tap={tap} big />
-      </div>
-      <div className="relative flex flex-col gap-3 pl-10 sm:pl-0">
-        {nodes.map((n) => {
-          const st = stateOf(n.id);
-          if (!tree) return <div key={n.id} data-edge={n.id}><NodeBtn el={n} st={st} tap={tap} showLink /></div>;
-          return (
-            <div key={n.id} data-edge={n.id}
-                 className={`rounded-2xl border bg-surface-muted p-2 transition-opacity duration-300 ${st === "hide" ? "invisible opacity-0" : ""}`}>
-              <NodeBtn el={n} st={st} tap={tap} plain />
-              {!!n.items?.length && (
-                <div className="mt-1 flex flex-col gap-1.5">
-                  {n.items.map((it) => <NodeBtn key={it.id} el={it} st={stateOf(it.id)} tap={tap} small />)}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-/** Karşılaştırma: iki sütun başlığı + ölçüt satırları */
-function CompareFig({ nodes, stateOf, tap, sides }: FigProps & { sides: string[] }) {
-  return (
-    <div className="mx-auto max-w-[620px]">
-      <div className="grid grid-cols-2 gap-2">
-        <p className="rounded-xl bg-accent-soft px-3 py-2.5 text-center font-heading text-[16px] leading-snug text-accent-purple [overflow-wrap:anywhere]">{sides[0]}</p>
-        <p className="rounded-xl bg-info-bg px-3 py-2.5 text-center font-heading text-[16px] leading-snug text-accent-teal [overflow-wrap:anywhere]">{sides[1]}</p>
-      </div>
-      {nodes.map((n) => {
-        const st = stateOf(n.id);
-        return (
-          <button key={n.id} type="button" data-vid={n.id} onClick={() => tap(n.id)} aria-pressed={st === "on"}
-                  tabIndex={st === "hide" ? -1 : 0}
-                  className={`mt-2 block w-full rounded-2xl border p-2.5 text-left transition-all duration-300 ${STATE[st] || STATE.idle}`}>
-            <span className="block text-center text-[11px] font-semibold uppercase tracking-[.1em] text-text-secondary">{n.title}</span>
-            <span className="mt-1.5 grid grid-cols-2 gap-2 text-[14px] leading-snug">
-              <span className="rounded-lg bg-accent-soft px-2.5 py-2 [overflow-wrap:anywhere]">{n.a}</span>
-              <span className="rounded-lg bg-info-bg px-2.5 py-2 [overflow-wrap:anywhere]">{n.b}</span>
-            </span>
-          </button>
-        );
-      })}
+      {footer}
     </div>
   );
 }

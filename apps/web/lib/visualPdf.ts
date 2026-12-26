@@ -4,17 +4,28 @@
  * Her bölüm: başlık + özet, şema, ögelerin açıklamaları (sayfa atıflı) ve "Kendini dene" soruları.
  * Sayfalar canvas'a çizilip pdf-lib ile PDF'e konur: pdf-lib'in gömülü yazı tipleri Türkçe harfleri
  * (ş, ğ, ı, İ) taşımadığı için metin tarayıcının yazı tipleriyle çizilir. Dosya cihazda üretilir.
- * Bellek: her sayfa bitince hemen PNG'ye çevrilir ve canvas bırakılır (iPad'de çok sayfada şişmesin).
+ * Bellek: her sayfa bitince hemen JPEG'e çevrilir ve canvas bırakılır (iPad'de çok sayfada şişmesin).
  */
 import { canvasBlob } from "@/lib/tools/util";
 
 export type El = {
   id: string; title: string; detail: string; page: number | null;
-  tag?: string; link?: string; a?: string; b?: string; items?: El[];
+  /** kutunun içinde görünen tek satır */
+  short?: string;
+  /** simge anahtarı (components/visual/icons) */
+  icon?: string;
+  tag?: string; link?: string;
+  /** zaman çizgisi: tarih / dönem */
+  when?: string;
+  /** özdeşlik: bu terimin önündeki işlem (=, +, −, ×, ÷) */
+  op?: string;
+  a?: string; b?: string; items?: El[];
 };
-export type Kind = "flow" | "hub" | "tree" | "compare" | "none";
+export type Kind = "flow" | "cycle" | "hub" | "tree" | "compare" | "timeline" | "grid" | "equation" | "none";
 export type Visual = {
   type: Kind; title?: string; summary?: string; reason?: string;
+  /** akılda kalması gereken tek cümle */
+  takeaway?: string;
   center?: El; nodes?: El[]; sides?: string[]; cyclic?: boolean;
   quiz?: { q: string; answer: string }[];
 };
@@ -23,7 +34,7 @@ export type PdfSection = { no: number; title: string; visual: Visual };
 const W = 595, H = 842, M = 46, CW = W - 2 * M;
 /** İçeriğin inebileceği en alt nokta (altında alt bilgi satırı var) */
 const BOTTOM = H - M - 6;
-const SCALE = 3;
+const SCALE = 2.5;
 const C = {
   ink: "#1B2233", ink2: "#5B6172", pu: "#5A48D8", puS: "#EEECFB", hair: "#DDD8CE",
   muted: "#F6F4EF", teal: "#17756B", tealS: "#E2F2EF", white: "#FFFFFF",
@@ -117,16 +128,19 @@ function arrowHead(ctx: Ctx, x: number, y: number, dir: "right" | "down") {
 
 /* ------------------------------------------------------------------ şema kutuları */
 
-function nodeBox(ctx: Ctx, F: Fonts, el: El, w: number, o: { num?: number; link?: boolean; big?: boolean } = {}): Box {
+function nodeBox(ctx: Ctx, F: Fonts, el: El, w: number, o: { num?: number; lead?: string; big?: boolean; center?: boolean } = {}): Box {
   const padX = 10, padY = 7;
   const tx = padX + (o.num !== undefined ? 25 : 0);
   const tw = w - tx - padX;
   const px = o.big ? 13 : 11.5, lh = o.big ? 16 : 14.5;
   font(ctx, F, "h", px, 500);
   const lines = wrap(ctx, el.title, tw);
-  const linkH = o.link && el.link ? 10.5 : 0;
+  font(ctx, F, "b", 8.6, 400);
+  const shorts = el.short ? wrap(ctx, el.short, tw) : [];
+  const leadH = o.lead ? 10.5 : 0;
+  const shortH = shorts.length ? shorts.length * 11 + 2 : 0;
   const tagH = el.tag ? 10.5 : 0;
-  const inner = linkH + lines.length * lh + tagH;
+  const inner = leadH + lines.length * lh + shortH + tagH;
   const h = Math.max(o.num !== undefined ? 34 : 30, inner + padY * 2);
   return {
     h,
@@ -137,11 +151,23 @@ function nodeBox(ctx: Ctx, F: Fonts, el: El, w: number, o: { num?: number; link?
         font(c, F, "b", 9, 600); c.fillStyle = C.pu; c.textAlign = "center";
         c.fillText(String(o.num), x + padX + 9, y + h / 2 + 3.2); c.textAlign = "left";
       }
+      const ax = o.center ? x + w / 2 : x + tx;
+      c.textAlign = o.center ? "center" : "left";
       let ty = y + (h - inner) / 2;
-      if (linkH) { font(c, F, "b", 8, 400, true); c.fillStyle = C.pu; c.fillText(el.link || "", x + tx, ty + 7.5); ty += linkH; }
+      if (leadH) { font(c, F, "b", 8, 400, true); c.fillStyle = C.pu; c.fillText(o.lead || "", ax, ty + 7.5); ty += leadH; }
       font(c, F, "h", px, 500); c.fillStyle = C.ink;
-      for (const ln of lines) { c.fillText(ln, x + tx, ty + lh * 0.76); ty += lh; }
-      if (tagH) { font(c, F, "b", 6.8, 600); c.fillStyle = C.ink2; spaced(c, fitSpaced(c, up(el.tag || ""), 0.7, tw), x + tx, ty + 8, 0.7); }
+      for (const ln of lines) { c.fillText(ln, ax, ty + lh * 0.76); ty += lh; }
+      if (shorts.length) {
+        font(c, F, "b", 8.6, 400); c.fillStyle = C.ink2; ty += 1;
+        for (const ln of shorts) { c.fillText(ln, ax, ty + 8.4); ty += 11; }
+        ty += 1;
+      }
+      c.textAlign = "left";
+      if (tagH) {
+        font(c, F, "b", 6.8, 600); c.fillStyle = C.ink2;
+        const t = fitSpaced(c, up(el.tag || ""), 0.7, tw);
+        spaced(c, t, ax, ty + 8, 0.7, o.center ? "center" : "left");
+      }
     },
   };
 }
@@ -176,8 +202,9 @@ function groupBox(ctx: Ctx, F: Fonts, el: El, w: number): Box {
 function flowFig(ctx: Ctx, F: Fonts, v: Visual, w: number): Box {
   const nodes = v.nodes || [];
   const bw = Math.min(310, w), x0 = (w - bw) / 2, gap = 24;
-  const boxes = nodes.map((n, i) => nodeBox(ctx, F, n, bw, { num: i + 1 }));
-  const h = boxes.reduce((s, b) => s + b.h, 0) + gap * Math.max(0, boxes.length - 1) + (v.cyclic ? 20 : 0);
+  const boxes = nodes.map((n, i) => nodeBox(ctx, F, n, bw, { num: i + 1, lead: n.when }));
+  const cyclic = !!v.cyclic || v.type === "cycle";
+  const h = boxes.reduce((s, b) => s + b.h, 0) + gap * Math.max(0, boxes.length - 1) + (cyclic ? 20 : 0);
   return {
     h,
     draw(c, x, y) {
@@ -195,7 +222,7 @@ function flowFig(ctx: Ctx, F: Fonts, v: Visual, w: number): Box {
         b.draw(c, x + x0, ty);
         ty += b.h + gap;
       });
-      if (v.cyclic) {
+      if (cyclic) {
         font(c, F, "b", 8, 400, true); c.fillStyle = C.ink2; c.textAlign = "center";
         c.fillText("Son adımdan sonra döngü başa döner", cx, y + h - 4); c.textAlign = "left";
       }
@@ -209,8 +236,8 @@ function branchFig(ctx: Ctx, F: Fonts, v: Visual, w: number, tree: boolean): Box
   const cW = Math.min(140, w * 0.3), gapX = 62;
   const nW = Math.min(tree ? 290 : 250, w - cW - gapX);
   const x0 = (w - (cW + gapX + nW)) / 2, gapY = 9;
-  const cb = nodeBox(ctx, F, center, cW, { big: true });
-  const boxes = nodes.map((n) => (tree ? groupBox(ctx, F, n, nW) : nodeBox(ctx, F, n, nW, { link: true })));
+  const cb = nodeBox(ctx, F, center, cW, { big: true, center: true });
+  const boxes = nodes.map((n) => (tree ? groupBox(ctx, F, n, nW) : nodeBox(ctx, F, n, nW, { lead: n.link })));
   const colH = boxes.reduce((s, b) => s + b.h, 0) + gapY * Math.max(0, boxes.length - 1);
   const h = Math.max(colH, cb.h);
   return {
@@ -276,11 +303,58 @@ function compareFig(ctx: Ctx, F: Fonts, v: Visual, w: number): Box {
   };
 }
 
+function gridFig(ctx: Ctx, F: Fonts, v: Visual, w: number): Box {
+  const nodes = v.nodes || [];
+  const cols = nodes.length <= 4 ? 2 : 3, gap = 8;
+  const colW = (w - gap * (cols - 1)) / cols;
+  const boxes = nodes.map((n, i) => nodeBox(ctx, F, n, colW, { num: i + 1 }));
+  const rows: number[] = [];
+  boxes.forEach((b, i) => { const r = Math.floor(i / cols); rows[r] = Math.max(rows[r] || 0, b.h); });
+  const h = rows.reduce((s, r) => s + r, 0) + gap * Math.max(0, rows.length - 1);
+  return {
+    h,
+    draw(c, x, y) {
+      let ty = y;
+      rows.forEach((rh, r) => {
+        for (let k = 0; k < cols; k++) {
+          const b = boxes[r * cols + k];
+          if (b) b.draw(c, x + k * (colW + gap), ty + (rh - b.h) / 2);
+        }
+        ty += rh + gap;
+      });
+    },
+  };
+}
+
+function equationFig(ctx: Ctx, F: Fonts, v: Visual, w: number): Box {
+  const nodes = v.nodes || [];
+  const n = nodes.length, opW = 22;
+  const bw = Math.min(140, (w - opW * (n - 1)) / n);
+  const x0 = (w - (bw * n + opW * (n - 1))) / 2;
+  const boxes = nodes.map((nd) => nodeBox(ctx, F, nd, bw, { center: true }));
+  const h = Math.max(...boxes.map((b) => b.h));
+  return {
+    h,
+    draw(c, x, y) {
+      boxes.forEach((b, i) => {
+        const bx = x + x0 + i * (bw + opW);
+        if (i > 0) {
+          font(c, F, "h", 20, 500); c.fillStyle = C.pu; c.textAlign = "center";
+          c.fillText(nodes[i].op || "+", bx - opW / 2, y + h / 2 + 6.5); c.textAlign = "left";
+        }
+        b.draw(c, bx, y + (h - b.h) / 2);
+      });
+    },
+  };
+}
+
 function figure(ctx: Ctx, F: Fonts, v: Visual, w: number): Box | null {
   if (!v.nodes?.length) return null;
-  if (v.type === "flow") return flowFig(ctx, F, v, w);
+  if (v.type === "flow" || v.type === "cycle" || v.type === "timeline") return flowFig(ctx, F, v, w);
   if ((v.type === "hub" || v.type === "tree") && v.center) return branchFig(ctx, F, v, w, v.type === "tree");
   if (v.type === "compare") return compareFig(ctx, F, v, w);
+  if (v.type === "equation") return equationFig(ctx, F, v, w);
+  if (v.type === "grid") return gridFig(ctx, F, v, w);
   return null;
 }
 
@@ -290,9 +364,10 @@ function explainBox(ctx: Ctx, F: Fonts, el: El, indent: number, extra: string[] 
   const x0 = indent + 12, tw = CW - x0;
   const pageW = el.page ? 34 : 0;
   font(ctx, F, "b", 10.5, 600);
-  const head = wrap(ctx, el.title + (el.tag ? `  ·  ${el.tag}` : ""), tw - pageW);
+  const head = wrap(ctx, (el.when ? `${el.when}  ·  ` : "") + el.title + (el.tag ? `  ·  ${el.tag}` : ""), tw - pageW);
   font(ctx, F, "b", 10, 400);
-  const body = [...extra.flatMap((t) => wrap(ctx, t, tw)), ...(el.detail ? wrap(ctx, el.detail, tw) : [])];
+  const text = el.detail || el.short || "";
+  const body = [...extra.flatMap((t) => wrap(ctx, t, tw)), ...(text ? wrap(ctx, text, tw) : [])];
   const h = head.length * 14 + body.length * 14 + 8;
   return {
     h,
@@ -373,7 +448,7 @@ export async function renderVisualPages(
   async function newPage() {
     await flush();
     canvas = document.createElement("canvas");
-    canvas.width = W * SCALE; canvas.height = H * SCALE;
+    canvas.width = Math.round(W * SCALE); canvas.height = Math.round(H * SCALE);
     const c = canvas.getContext("2d");
     if (!c) throw new Error("Sayfa çizilemedi.");
     ctx = c;
@@ -406,8 +481,9 @@ export async function renderVisualPages(
         h: fig.h + 36,
         draw(c, x, yy) { panel(c, x, yy, CW, fig.h + 36, 15, C.white, C.hair); fig.draw(c, x + 18, yy + 18); },
       };
-      await put(card, 20);
+      await put(card, v.takeaway ? 12 : 20);
     }
+    if (v.takeaway) await put(paraBox(ctx, F, `Akılda tut:  ${v.takeaway}`, 10.5, 15.5, C.pu, { weight: 500, after: 0 }), 18);
 
     // açıklamalar
     const nodes = v.nodes || [];
@@ -452,9 +528,10 @@ export async function visualsToPdf(docTitle: string, sections: PdfSection[]): Pr
   pdf.setTitle(`${docTitle} · Görsel anlatım`);
   pdf.setCreator("TY PDF");
   await renderVisualPages(docTitle, usable, async (c) => {
-    const bytes = new Uint8Array(await (await canvasBlob(c, "image/png")).arrayBuffer());
+    // JPEG: pdf-lib olduğu gibi gömer (PNG'yi çözüp yeniden sıkıştırması sayfa başına saniyeler alıyordu)
+    const bytes = new Uint8Array(await (await canvasBlob(c, "image/jpeg", 0.9)).arrayBuffer());
     c.width = 0; c.height = 0;   // belleği hemen bırak
-    const img = await pdf.embedPng(bytes);
+    const img = await pdf.embedJpg(bytes);
     pdf.addPage([595.28, 841.89]).drawImage(img, { x: 0, y: 0, width: 595.28, height: 841.89 });
   });
   const out = await pdf.save();
