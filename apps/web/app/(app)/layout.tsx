@@ -3,7 +3,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Library, Wrench, LogOut, Search, Notebook, Sun, Moon, MonitorSmartphone, MoreHorizontal, Keyboard, Trash2 } from "lucide-react";
-import { api, clearToken, refreshSessionIfNeeded } from "@/lib/api";
+import { api, clearToken, refreshSessionIfNeeded, sessionState } from "@/lib/api";
 import { BrandMarkSvg } from "@/components/BrandMark";
 import ThemeToggle, { useTheme, THEME_LABEL, ThemeMode } from "@/components/ThemeToggle";
 import Shortcuts from "@/components/Shortcuts";
@@ -174,8 +174,23 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return () => el.removeAttribute("data-reader");
   }, [isReader]);
 
-  // oturumu sessizce uzat (duzenli kullananin oturumu hic dusmez)
-  useEffect(() => { refreshSessionIfNeeded(); }, []);
+  // Oturum bekçisi: oturum yoksa ya da süresi dolmuşsa boş/hatalı ekran yerine giriş sayfasına götür
+  // (uygulama kısayolu doğrudan /notebooks açtığı için bu denetim burada olmalı). Sayfa değişince ve
+  // uygulama öne gelince yeniden bakılır; aynı anda oturum sessizce uzatılır.
+  useEffect(() => {
+    const check = () => {
+      const st = sessionState();
+      if (st === "ok") { void refreshSessionIfNeeded(); return; }
+      if (st === "expired") clearToken();
+      const next = window.location.pathname + window.location.search;
+      window.location.replace("/login?next=" + encodeURIComponent(next) + (st === "expired" ? "&expired=1" : ""));
+    };
+    check();
+    const onVis = () => { if (document.visibilityState === "visible") check(); };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", check);
+    return () => { document.removeEventListener("visibilitychange", onVis); window.removeEventListener("focus", check); };
+  }, [pathname]);
 
   // sekme basligi rotaya gore (okuyucu kendi basligini kaynak adiyla yazar)
   useEffect(() => {

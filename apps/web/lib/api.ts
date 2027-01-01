@@ -153,6 +153,23 @@ export async function api(path: string, opts: RequestInit = {}, retries = 3) {
 }
 
 /** Token suresi 5 gunden az kaldiysa sessizce yeniler (uygulama acildikca). */
+/** Oturum durumu (JWT exp'e göre; çözülemeyen token geçerli sayılır, ilk istek zaten doğrular). */
+export function sessionState(): "none" | "expired" | "ok" {
+  const t = getToken();
+  if (!t) return "none";
+  try {
+    const p = JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    if (typeof p.exp === "number" && p.exp * 1000 <= Date.now()) return "expired";
+  } catch { /* çözülemedi: sunucu karar verir */ }
+  return "ok";
+}
+
+let lastRefreshTry = 0;
+
+/**
+ * Oturumu sessizce uzatır. Uygulama açılınca VE öne gelince çağrılır (iPad'de uygulama günlerce açık kalabiliyor;
+ * yalnız açılışta yenilemek 7 günün sonunda oturumu düşürüyordu). En çok saatte bir dener.
+ */
 export async function refreshSessionIfNeeded() {
   const t = getToken();
   if (!t) return;
@@ -160,7 +177,9 @@ export async function refreshSessionIfNeeded() {
     const p = JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
     const left = p.exp * 1000 - Date.now();
     if (left <= 0) return;                             // dolmus: ilk istek giris sayfasina goturur
-    if (left > 5 * 24 * 3600 * 1000) return;
+    if (left > 6 * 24 * 3600 * 1000) return;           // son bir gun icinde zaten yenilendi
+    if (Date.now() - lastRefreshTry < 3600 * 1000) return;
+    lastRefreshTry = Date.now();
     const r = await api("/auth/refresh", { method: "POST" }, 1);
     if (r?.token) setToken(r.token);
   } catch { /* sessiz: yenileme olmazsa oturum suresi dolunca giris sayfasi acilir */ }
