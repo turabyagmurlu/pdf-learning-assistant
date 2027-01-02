@@ -856,7 +856,7 @@ export default function DocumentPage({ params }: { params: { id: string } }) {
         </div>
       ) : rightTab === "summary" ? (
         <div className="h-full min-h-0 overflow-y-auto">
-          {doc.status === "ready" && (
+          {doc.status === "ready" && !isMd && (
             <div className="px-3 pt-3">
               <button type="button" onClick={() => setVisualOpen(true)}
                       className="flex min-h-[56px] w-full items-center gap-3 rounded-2xl border bg-accent-soft px-3.5 py-2.5 text-left hover:brightness-[.98]">

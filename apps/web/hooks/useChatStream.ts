@@ -44,7 +44,13 @@ export async function streamSse(url: string, body: unknown, h: SseHandlers): Pro
   }
   let res: Response;
   try {
-    res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    // Oturum anahtarı başlıkta gider; adres satırına yazılmaz (adres günlüklere ve geçmişe düşebilir)
+    const tok = getToken();
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
+      body: JSON.stringify(body),
+    });
   } catch {
     const off = typeof navigator !== "undefined" && navigator.onLine === false;
     fail({ code: off ? "OFFLINE" : "NETWORK",
@@ -110,8 +116,7 @@ export function useChatStream(sessionId: string) {
     let full = "", wasCached = false, m: AskMeta | null = null;
     const cites: Citation[] = [];
     let followups: string[] = [];
-    const token = getToken();
-    const err = await streamSse(`${API}/chat/sessions/${sid || sessionId}/messages?token=${token}`, {
+    const err = await streamSse(`${API}/chat/sessions/${sid || sessionId}/messages`, {
       content: question, depth: opts.depth || "ayrintili", fresh: !!opts.fresh,
       page: opts.page ?? null, page_text: opts.pageText || null,
     }, {

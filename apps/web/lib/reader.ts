@@ -206,11 +206,6 @@ function authHeaders(json = true): Record<string, string> {
   return h;
 }
 
-// PDF is streamed through our API (CORS-friendly for pdf.js) with token query param.
-export function rawPdfUrl(docId: string): string {
-  return `${API}/documents/${docId}/raw?token=${getToken() ?? ""}`;
-}
-
 export async function listAnnotations(docId: string): Promise<Annotation[]> {
   const res = await fetch(`${API}/documents/${docId}/notes`, { headers: authHeaders(false) });
   if (!res.ok) return [];

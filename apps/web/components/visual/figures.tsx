@@ -34,14 +34,14 @@ const toneOf = (i: number) => TONES[i % TONES.length];
 
 const STATE: Record<string, string> = {
   idle: "border-border bg-surface",
-  on: "border-accent-purple bg-accent-soft shadow-[0_0_0_3px_var(--accent-soft)]",
+  on: "border-accent-purple bg-accent-soft shadow-[0_0_0_3px_var(--accent-soft)] ring-1 ring-accent-purple",
   near: "border-border bg-surface",
-  dim: "border-border bg-surface opacity-30",
+  dim: "border-border bg-surface opacity-60",
   hide: "pointer-events-none invisible opacity-0",
   right: "border-success bg-success-bg",
   wrong: "vs-shake border-danger bg-danger-bg",
 };
-const fade = (st: string) => (st === "hide" ? "opacity-0" : st === "dim" ? "opacity-30" : "");
+const fade = (st: string) => (st === "hide" ? "opacity-0" : st === "dim" ? "opacity-60" : "");
 
 function useCalm(): boolean {
   const [calm, setCalm] = useState(true);
@@ -82,7 +82,7 @@ function Card({ el, st, tap, tone, num, lead, layout = "row", order = 0, noChip,
   next?: string;
 }) {
   const look = plain && (st === "idle" || st === "near" || st === "dim")
-    ? `border-transparent bg-transparent${st === "dim" ? " opacity-30" : ""}`
+    ? `border-transparent bg-transparent${st === "dim" ? " opacity-60" : ""}`
     : STATE[st] || STATE.idle;
   const shape = layout === "row" ? "items-start gap-3" : layout === "center" ? "flex-col items-center gap-2 text-center" : "flex-col items-start gap-2";
   return (

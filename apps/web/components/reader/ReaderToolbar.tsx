@@ -196,6 +196,12 @@ export default function ReaderToolbar(p: ToolbarProps) {
           <Highlighter size={18} aria-hidden /><span className="hidden sm:inline">Kalem</span>
         </button>
       )}
+      {/* Görsel anlatım: Özet panelinde saklı kalmasın; her zaman görünen, yazılı düğme */}
+      <button type="button" className="flex h-11 items-center gap-1.5 rounded-lg px-2.5 text-sm hover:bg-surface-hover"
+              aria-label="Şema: bu kaynağın bölümlerini şemayla çalış" title="Görsel anlatım: her bölüm için tek şema"
+              onClick={() => window.dispatchEvent(new CustomEvent("typdf:open-panel", { detail: { panel: "gorsel" } }))}>
+        <Shapes size={18} aria-hidden /><span className="hidden sm:inline">Şema</span>
+      </button>
       {p.focus ? (
         <button type="button" className={`${btn} ${active}`} aria-label="Odak modundan çık" aria-pressed title="Odak modundan çık (F / Esc)"
                 onClick={() => p.setFocus(false)}><Minimize2 size={18} /></button>

@@ -264,7 +264,7 @@ export default function ChatTab({ id, colTitle, readyN, active, chatId, setChatU
     setLive({ q: question, text: "", rewritten: null });
     let full = "", sources: any[] = [], followups: string[] = [], rewritten: string | null = null;
     let cached = false, cachedQ: string | undefined, chat: string | null = null;
-    const err: ChatError | null = await streamSse(`${API}/collections/${id}/ask/stream?token=${getToken() || ""}`,
+    const err: ChatError | null = await streamSse(`${API}/collections/${id}/ask/stream`,
       { question, fresh, chat_id: current.current, depth }, {
         onToken: (t) => { full += t; setLive((l) => (l ? { ...l, text: full } : l)); },
         onEvent: (type, data) => {

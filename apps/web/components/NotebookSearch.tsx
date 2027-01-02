@@ -32,10 +32,18 @@ function Mark({ text, q }: { text: string; q: string }) {
   );
 }
 
+/** Arama türleri: anahtar · ad · simge · tek cümlelik açıklama */
+const MODES = [
+  ["text", "Kelime", Type, "Yazdığın kelimenin birebir geçtiği yerler"],
+  ["meaning", "Anlamca", Brain, "Kelime geçmese de aynı anlama gelen yerler"],
+  ["hybrid", "Karma", Layers, "İkisi birden; en geniş sonuç"],
+] as const;
+
 export default function NotebookSearch({ collectionId, readyCount }: { collectionId: string; readyCount: number }) {
   const router = useRouter();
   const [q, setQ] = useState("");
   const [mode, setMode] = useState<"hybrid" | "text" | "meaning">("text");
+  const [optOpen, setOptOpen] = useState(false);
   const [res, setRes] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -84,17 +92,25 @@ export default function NotebookSearch({ collectionId, readyCount }: { collectio
             </button>
           )}
         </div>
-        <div role="radiogroup" aria-label="Arama türü" className="flex items-center gap-0.5 rounded-xl border p-0.5"
-             title="Kelime: birebir geçen yerler · Anlamca: yakın kavramlar da · Karma: ikisi birden · hepsi ücretsiz">
-          {([["text", "Kelime", Type], ["meaning", "Anlamca", Brain], ["hybrid", "Karma", Layers]] as const).map(([k, l, I]) => (
-            <button key={k} onClick={() => setMode(k)} role="radio" aria-checked={mode === k}
-                    className={cx("flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs",
-                      mode === k ? "bg-surface-muted font-medium text-text-primary" : "text-text-secondary hover:bg-surface-hover")}>
-              <I size={12} /> {l}
+        {/* Arama türü: yalnız etkin olan görünür; üç seçenek açıklamasıyla "seçenekler"de (her zaman açık üç düğme kafa karıştırıyordu) */}
+        <button type="button" onClick={() => setOptOpen((v) => !v)} aria-expanded={optOpen} aria-controls="nbs-modes"
+                className="flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs text-text-secondary hover:bg-surface-hover">
+          Arama türü: <span className="font-medium text-text-primary">{MODES.find((m) => m[0] === mode)?.[1]}</span>
+        </button>
+      </div>
+      {optOpen && (
+        <div id="nbs-modes" role="radiogroup" aria-label="Arama türü" className="mt-2 grid gap-1.5 sm:grid-cols-3">
+          {MODES.map(([k, l, I, d]) => (
+            <button key={k} type="button" onClick={() => { setMode(k); setOptOpen(false); }} role="radio" aria-checked={mode === k}
+                    className={cx("flex min-h-[44px] items-start gap-2 rounded-xl border px-3 py-2 text-left text-xs",
+                      mode === k ? "border-accent-purple bg-accent-soft" : "hover:bg-surface-hover")}>
+              <I size={14} className="mt-0.5 shrink-0 text-accent-purple" aria-hidden />
+              <span><span className="block text-sm font-medium text-text-primary">{l}</span>
+                <span className="block text-text-secondary">{d}</span></span>
             </button>
           ))}
         </div>
-      </div>
+      )}
 
       {err && <p className="mt-2 text-xs text-danger">{err}</p>}
 

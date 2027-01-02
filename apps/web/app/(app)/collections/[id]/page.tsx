@@ -247,6 +247,23 @@ function CollectionPage({ id }: { id: string }) {
     if (tab === "kaynaklar" && grouped && readyKey.split(",").filter(Boolean).length >= 3 && !topicsBusy) loadTopics();
     /* eslint-disable-line */ }, [tab, grouped, readyKey]);
 
+  /* ---------- kaldığın yer: bu defterde en son okunan kaynak (sunucudaki okuma konumu; cihazlar arası) ---------- */
+  const [resume, setResume] = useState<{ id: string; title: string; page: number | null; pages: number | null } | null>(null);
+  const docKey = docs.map((d) => d.id).join(",");
+  useEffect(() => {
+    if (!docKey) { setResume(null); return; }
+    let alive = true;
+    const ids = new Set(docKey.split(","));
+    (api("/documents") as Promise<any[]>).then((rows) => {
+      if (!alive || !Array.isArray(rows)) return;
+      const read = rows.filter((r) => ids.has(r.id) && r.reading_at)
+        .sort((a, b) => String(b.reading_at).localeCompare(String(a.reading_at)));
+      const r = read[0];
+      setResume(r ? { id: r.id, title: r.title, page: r.last_page ?? null, pages: r.page_count ?? null } : null);
+    }).catch(() => { /* devam kartı yalnız kolaylık: hata sessiz */ });
+    return () => { alive = false; };
+  }, [docKey]);
+
   /* ---------- okuma ilerlemesi (okuyucu localStorage'a yazar) ---------- */
   const [prog, setProg] = useState<Record<string, Prog>>({});
   useEffect(() => {
@@ -343,10 +360,20 @@ function CollectionPage({ id }: { id: string }) {
   /* ---------- kaynak karti ---------- */
   const topicOf: Record<string, { label: string; i: number }> = {};
   (topics?.groups || []).forEach((g, i) => g.docs.forEach((x) => { topicOf[x] = { label: g.label, i }; }));
-  const renderCard = (d: Doc) => {
+  /** Bir grup içinde tüm başlıklar aynı ders adıyla başlıyorsa ("DERS - Ünite 1 - …") kartta o kısım tekrar edilmez. */
+  const commonLead = (list: Doc[]): string => {
+    if (list.length < 2) return "";
+    const parts = list.map((x) => (x.title || "").split(" - "));
+    let n = 0;
+    while (parts.every((p) => p.length > n + 1 && p[n] === parts[0][n])) n++;
+    return n ? parts[0].slice(0, n).join(" - ") + " - " : "";
+  };
+  const renderCard = (d: Doc, lead = "", inGroup = false) => {
     const p = prog[d.id];
     const kind = d.source_type || "pdf";
-    const tp = topicOf[d.id];
+    // konu başlığının altındayken konu adını kartta yineleme
+    const tp = inGroup ? undefined : topicOf[d.id];
+    const shown = lead && d.title.startsWith(lead) ? d.title.slice(lead.length) : d.title;
     const w = isProc(d) ? waitInfo(d) : null;
     return (
       <div key={d.id} className="lift group relative flex flex-col overflow-hidden rounded-xl border bg-surface hover:border-accent-purple/40 focus-within:border-accent-purple/60">
@@ -372,12 +399,12 @@ function CollectionPage({ id }: { id: string }) {
           <X size={15} />
         </button>
         <div className="pointer-events-none relative flex flex-1 flex-col px-3 pb-3 pt-2.5">
-          <h3 className="line-clamp-2 text-sm font-medium leading-snug">{d.title}</h3>
+          <h3 className="line-clamp-2 text-sm font-medium leading-snug" title={d.title}>{shown}</h3>
           {tp ? (
             <p className="mt-1 flex items-center gap-1.5 text-xs text-text-secondary">
               <span className={cx("h-1.5 w-1.5 rounded-full", topicColor(tp.i).bar)} />{tp.label}
             </p>
-          ) : d.short_summary ? (
+          ) : d.short_summary && !inGroup ? (
             <p className="mt-1 line-clamp-2 text-xs text-text-secondary">{d.short_summary}</p>
           ) : null}
           {w && <p className="mt-1.5 text-xs text-text-secondary">{w.label}{w.eta ? ` · ${w.eta}` : ""}</p>}
@@ -385,7 +412,7 @@ function CollectionPage({ id }: { id: string }) {
             <button type="button" onClick={() => router.push(docHref(d.id, { from: id }) + (docHref(d.id, { from: id }).includes("?") ? "&" : "?") + "panel=dinle")}
                     aria-label={`“${d.title}” kaynağının sesli özetini dinle`} title="Bu kaynağın sesli özeti (podcast)"
                     className="pointer-events-auto relative z-10 mt-2 flex min-h-[36px] w-fit items-center gap-1.5 rounded-full border px-3 text-xs font-medium text-accent-purple hover:bg-accent-purple/10">
-              <Headphones size={13} aria-hidden /> Dinle
+              <Headphones size={13} aria-hidden /> Kaynağı dinle
             </button>
           )}
           {d.status === "failed" && (
@@ -408,7 +435,10 @@ function CollectionPage({ id }: { id: string }) {
       </div>
     );
   };
-  const grid = (list: Doc[]) => <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">{list.map(renderCard)}</div>;
+  const grid = (list: Doc[], inGroup = false) => {
+    const lead = inGroup ? commonLead(list) : "";
+    return <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">{list.map((x) => renderCard(x, lead, inGroup))}</div>;
+  };
 
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-5 md:px-6 md:py-8">
@@ -453,10 +483,11 @@ function CollectionPage({ id }: { id: string }) {
         {(() => {
           const why = lockReason("sesli", readyN, processingN);
           return (
-            <button type="button" disabled={!!why} title={why || "Bu defterin sesli özetini dinle"}
+            <button type="button" id="tab-sesli" disabled={!!why} aria-pressed={tab === "sesli"}
+                    title={why || "Bu defterdeki tüm kaynakların sesli özeti"}
                     onClick={() => { setTab("sesli"); requestAnimationFrame(() => tabBarRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })); }}
                     className="flex min-h-[44px] shrink-0 items-center gap-2 rounded-full bg-accent-purple px-4 text-sm font-semibold text-white shadow-soft transition hover:opacity-90 disabled:opacity-50 md:min-h-[48px] md:px-5 md:text-base">
-              <Headphones size={18} aria-hidden /> Dinle
+              <Headphones size={18} aria-hidden /> Defteri dinle
             </button>
           );
         })()}
@@ -496,6 +527,21 @@ function CollectionPage({ id }: { id: string }) {
         {/* KAYNAKLAR */}
         {tab === "kaynaklar" && (
           <div>
+            {resume && (
+              <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border bg-surface p-3 sm:px-4">
+                <div className="min-w-0 flex-1">
+                  <p className="eyebrow">Kaldığın yer</p>
+                  <p className="mt-0.5 truncate font-heading text-lg leading-snug" title={resume.title}>{resume.title}</p>
+                  {resume.page ? (
+                    <p className="text-xs text-text-secondary">Sayfa {resume.page}{resume.pages ? ` / ${resume.pages}` : ""}</p>
+                  ) : null}
+                </div>
+                <Link href={docHref(resume.id, { page: resume.page, from: id })}
+                      className="inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-full bg-accent-purple px-5 text-sm font-semibold text-white shadow-soft transition hover:opacity-90">
+                  <BookOpen size={16} aria-hidden /> Okumaya devam
+                </Link>
+              </div>
+            )}
             {readyN > 0 && <NotebookSearch collectionId={id} readyCount={readyN} />}
             {docs.length === 0 ? (
               <div onDragOver={(e) => { e.preventDefault(); setUpDrag(true); }} onDragLeave={() => setUpDrag(false)}
@@ -594,7 +640,7 @@ function CollectionPage({ id }: { id: string }) {
                             <h4 className="text-sm font-semibold text-text-primary">{g.label}</h4>
                             <span className="text-xs text-text-secondary">{g.list.length} kaynak{g.description ? " · " + g.description : ""}</span>
                           </div>
-                          {grid(g.list)}
+                          {grid(g.list, true)}
                         </section>
                       ))}
                     </div>

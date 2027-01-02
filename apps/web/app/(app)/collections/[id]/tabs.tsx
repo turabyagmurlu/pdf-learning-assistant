@@ -10,23 +10,23 @@
  */
 import { KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { FileText, MessageSquare, PenLine, BookMarked, Headphones, Lock, Plus, ChevronDown } from "lucide-react";
+import { FileText, MessageSquare, PenLine, BookMarked, Lock, Plus, ChevronDown } from "lucide-react";
 import { Cost, costTitle } from "@/components/CostBadge";
 
 export type TabKey = "kaynaklar" | "sor" | "not" | "sozluk" | "sesli";
 
-/** Ana sekmeler (4). Sesli özet (podcast) uygulamanın baş özelliği: menüde saklanmaz, ana sekmedir. */
+/** Ana sekmeler (3). Sesli özetin tek girişi başlıktaki "Defteri dinle" düğmesidir (aynı işi yapan ikinci bir
+ *  "Dinle" sekmesi kaldırıldı); `sesli` görünümü yine var, yalnız sekme şeridinde gösterilmez. */
 export const TABS: [TabKey, string, typeof FileText][] = [
   ["kaynaklar", "Kaynaklar", FileText],
   ["sor", "Sor", MessageSquare],
   ["not", "Çalışma notu", PenLine],
-  ["sesli", "Dinle", Headphones],
 ];
 /** "Daha fazla" içindeki görünümler (ana sekme değil; seçilince şeritte "Daha fazla · Sözlük" olarak görünür). */
 export const MORE_VIEWS: [TabKey, string, typeof FileText][] = [
   ["sozluk", "Sözlük", BookMarked],
 ];
-const ALL: TabKey[] = [...TABS.map((t) => t[0]), ...MORE_VIEWS.map((t) => t[0])];
+const ALL: TabKey[] = [...TABS.map((t) => t[0]), ...MORE_VIEWS.map((t) => t[0]), "sesli"];
 const LEGACY: Record<string, TabKey> = {
   raf: "kaynaklar", sohbet: "sor", karsilastir: "sor", taslak: "not", yaz: "not", kaynakca: "not",
   harita: "sozluk", zaman: "sozluk", ders: "sesli",
@@ -38,6 +38,7 @@ export function parseTab(v: string | null | undefined): TabKey {
   return LEGACY[v] || "kaynaklar";
 }
 export function tabLabel(t: TabKey): string {
+  if (t === "sesli") return "Defteri dinle";
   for (const x of [...TABS, ...MORE_VIEWS]) if (x[0] === t) return x[1];
   return "";
 }
