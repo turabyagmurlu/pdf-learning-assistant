@@ -3,7 +3,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from app.deps import db, current_user
@@ -448,14 +448,16 @@ async def ask_collection(cid: str, body: AskIn, conn=Depends(db), user=Depends(c
 
 
 @router.post("/collections/{cid}/ask/stream")
-async def ask_collection_stream(cid: str, body: AskIn, token: str | None = None):
+async def ask_collection_stream(cid: str, body: AskIn, token: str | None = None,
+                                authorization: str | None = Header(None)):
     """Defter sohbeti — SSE akisi (okuyucu chat.py ile ayni olay dili):
     meta {intent, rewritten_question, depth, cost} · token {text} · sources {items} · followups {items} ·
     done {chat_id, cached?} · error {code, message}. Token query param olarak gelir (EventSource gibi)."""
     from app.db.session import get_pool
     from app.deps import user_id_from_token, is_owner
-    from app.api.chat import _sse, _sse_error
+    from app.api.chat import _sse, _sse_error, bearer_or_query
     from app.ai import usage as _u
+    token = bearer_or_query(authorization, token)
     pool = await get_pool()
 
     async def gen():

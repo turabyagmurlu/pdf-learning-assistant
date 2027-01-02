@@ -10,7 +10,7 @@ Onbellek anahtari: mode|depth|prompt_version (doc_answer_cache.mode kolonunda; s
 """
 import json
 import uuid
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from app.deps import db, current_user, user_id_from_token
@@ -159,10 +159,20 @@ async def messages(sid: str, conn=Depends(db), user=Depends(current_user)):
     return out
 
 
-# Not: SSE için token'ı query param olarak da kabul ediyoruz (EventSource header gönderemez)
+def bearer_or_query(authorization: str | None, token: str | None) -> str | None:
+    """Oturum anahtarı: önce Authorization başlığı. Adres satırındaki `token` yalnız eski istemciler için
+    (adres satırı sunucu günlüklerine ve tarayıcı geçmişine düşebilir; yeni istemci oraya yazmaz)."""
+    if authorization and authorization.lower().startswith("bearer "):
+        t = authorization[7:].strip()
+        if t:
+            return t
+    return token or None
+
+
 @router.post("/sessions/{sid}/messages")
-async def send(sid: str, body: MessageIn, token: str | None = None):
+async def send(sid: str, body: MessageIn, token: str | None = None, authorization: str | None = Header(None)):
     import asyncio
+    token = bearer_or_query(authorization, token)
     pool = await get_pool()
     depth = intent_svc.normalize_depth(body.depth)
 
